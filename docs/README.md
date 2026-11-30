@@ -2,6 +2,8 @@
 
 | Document | Purpose |
 |----------|---------|
+| **`methodology/v2-proposal.md`** | Public v2 evidence levels A–D, honest wording, rollout order |
+| **`internal/README.md`** | Internal only. Council release and Robinhood mainnet. Not for Gardens comments |
 | **`system-architecture.md`** | Stack diagram, contracts, data flows |
 | **`B_CDCU_ONLY_ARCHITECTURE.md`** | DCU vs `$cDCU`, ClaimVault, deploy summary |
 | **`TOKEN_SPEC.md`** | Tokenomics, governance threshold, mint rules |
