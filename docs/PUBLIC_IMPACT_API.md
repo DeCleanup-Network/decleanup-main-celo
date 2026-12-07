@@ -140,6 +140,10 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
       "submissionId": "123",
       "chainId": 42220,
       "submitter": "0xabc1234567890123456789012345678901234567",
+      "onchainSubmitter": "0xdef1234567890123456789012345678901234567",
+      "submitterKind": "safe",
+      "ownerWallet": "0xabc1234567890123456789012345678901234567",
+      "approvalTxHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
       "submittedAt": "2026-03-15T10:00:00.000Z",
       "verifiedAt": "2026-03-16T14:30:00.000Z",
       "location": {
@@ -193,7 +197,11 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 |-------|------|-------|
 | `submissionId` | string | On-chain submission ID (numeric string) |
 | `chainId` | number | Always `42220` |
-| `submitter` | string | Lowercase `0x` wallet address |
+| `submitter` | string | Lowercase `0x` wallet address for display: the person's wallet when the app knows it, otherwise the onchain submitter |
+| `onchainSubmitter` | string | Lowercase address that submitted the cleanup onchain. May be a smart wallet (Safe) |
+| `submitterKind` | `"eoa"` \| `"safe"` \| null | What `onchainSubmitter` is, read from the chain. `null` when unknown |
+| `ownerWallet` | string \| null | Lowercase ordinary wallet behind the cleanup, read from the chain: the submitter itself, or the only owner of the Safe. `null` when unknown, when the Safe has several owners, or when its owner is a contract |
+| `approvalTxHash` | string \| null | Transaction that approved the cleanup (`SubmissionApproved`). `null` when unknown |
 | `submittedAt` | string \| null | ISO 8601 |
 | `verifiedAt` | string \| null | ISO 8601 |
 | `location.label` | string | Full display line for tables: `"<placeName> · <coordinates>"` when GPS and geocoding succeed (e.g. `"Tokyo, Japan · 35.7°, 139.7°"`). Coords-only or `"Verified cleanup"` when data is missing. |
@@ -223,6 +231,7 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 
 - **`summary`** — Ready-made sentence for card subtitles; no need to assemble copy client-side.
 - **`submitter`** — Public wallet address. Truncate for display (e.g. `0xabc1…4567`). Not personal data unless you choose to treat it as such.
+- **Payments and ownership** — Do not infer ownership from `submitter`. Use `ownerWallet`, and check it against the chain (`getOwners()` on `onchainSubmitter`) before you pay anyone.
 - **Photos** — URLs point at the dapp IPFS proxy (`/api/ipfs/fetch?url=…`). On production they are usually absolute (`https://dapp.decleanup.net/...`). If you receive a path starting with `/`, prefix with the base URL.
 - **Map pins** — Use `location.latitude` / `location.longitude` when both are non-null; skip items with missing coordinates.
 - **Pagination** — Increment `offset` by `limit` until `offset >= total`.
@@ -358,6 +367,8 @@ Data appears automatically after:
 2. The dapp indexes it into the cleanup feed (happens on the next API read if data is stale, or when ops run sync).
 
 No setup or API keys are required on the landing site side.
+
+**Owner wallet fields:** Run migration `20261207_cleanup_feed_owner_wallet.sql` **before** the deploy, then **`POST /api/impact/sync`** (internal). Until a row is synced again, `submitterKind`, `ownerWallet` and `approvalTxHash` are `null`.
 
 **Place names:** After deploy, run migration `20260603_cleanup_feed_place_name.sql`, then **`POST /api/impact/sync`** (internal). Sync re-geocodes rows when `placeName`/`label` are missing or still in a non-Latin script (e.g. old Thai labels). Landing CDN cache on `/api/impact/cleanups` is ~5 minutes.
 

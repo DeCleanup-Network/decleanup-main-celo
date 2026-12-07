@@ -127,6 +127,9 @@ export interface Database {
           chain_id: number
           submitter: string
           eoa_address: string | null
+          submitter_kind: 'eoa' | 'safe' | null
+          owner_wallet: string | null
+          approval_tx_hash: string | null
           submitted_at: string | null
           verified_at: string | null
           latitude: number | null
@@ -159,6 +162,9 @@ export interface Database {
           chain_id: number
           submitter: string
           eoa_address?: string | null
+          submitter_kind?: 'eoa' | 'safe' | null
+          owner_wallet?: string | null
+          approval_tx_hash?: string | null
           submitted_at?: string | null
           verified_at?: string | null
           latitude?: number | null
@@ -188,6 +194,9 @@ export interface Database {
         Update: {
           submitter?: string
           eoa_address?: string | null
+          submitter_kind?: 'eoa' | 'safe' | null
+          owner_wallet?: string | null
+          approval_tx_hash?: string | null
           submitted_at?: string | null
           verified_at?: string | null
           latitude?: number | null

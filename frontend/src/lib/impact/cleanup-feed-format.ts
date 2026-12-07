@@ -60,7 +60,16 @@ export function buildCleanupSummary(
 export type PublicCleanupFeedItem = {
   submissionId: string
   chainId: number
+  /** Display identity: the mapped ordinary wallet when known, else the onchain submitter. */
   submitter: string
+  /** Address that submitted the cleanup onchain. May be a Safe. */
+  onchainSubmitter: string
+  /** What `onchainSubmitter` is, read from the chain. Null when unknown. */
+  submitterKind: 'eoa' | 'safe' | null
+  /** Ordinary wallet behind the cleanup, read from the chain. Null when unknown or shared. */
+  ownerWallet: string | null
+  /** Transaction that approved the cleanup. Null when unknown. */
+  approvalTxHash: string | null
   submittedAt: string | null
   verifiedAt: string | null
   location: {
@@ -117,6 +126,10 @@ export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem 
     submissionId: row.submission_id,
     chainId: row.chain_id,
     submitter: row.eoa_address ?? row.submitter,
+    onchainSubmitter: row.submitter,
+    submitterKind: row.submitter_kind,
+    ownerWallet: row.owner_wallet,
+    approvalTxHash: row.approval_tx_hash,
     submittedAt: row.submitted_at,
     verifiedAt: row.verified_at,
     location: {
