@@ -62,17 +62,6 @@ export async function hasOpenHypercertWorkflowForUser(requester: string): Promis
   )
 }
 
-export async function countPublishedHypercertsForUser(requester: string): Promise<number> {
-  const { data, error } = await getSupabase()
-    .from('hypercert_requests')
-    .select('id,at_uri')
-    .eq('requester', requester.toLowerCase())
-
-  if (error) throw new Error(`Failed to count published hypercerts: ${error.message}`)
-  const rows = (data ?? []) as Pick<Row, 'id' | 'at_uri'>[]
-  return rows.filter((r) => r.at_uri != null && r.at_uri !== '').length
-}
-
 export async function insertHypercertRequest(params: {
   id: string
   requester: string
@@ -255,13 +244,19 @@ export async function deleteUnpublishedHypercertRequest(params: {
     throw new Error('Published Hypercerts cannot be cancelled')
   }
 
-  const { error } = await getSupabase()
+  const { data: deleted, error } = await getSupabase()
     .from('hypercert_requests')
     .delete()
     .eq('id', params.id)
     .eq('requester', params.requester.toLowerCase())
+    .is('at_uri', null)
+    .select('id')
 
   if (error) {
     throw new Error(`Failed to cancel hypercert request: ${error.message}`)
+  }
+  // Published between the read above and the delete: it must keep its cleanups.
+  if (!deleted?.length) {
+    throw new Error('Published Hypercerts cannot be cancelled')
   }
 }

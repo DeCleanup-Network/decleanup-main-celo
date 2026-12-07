@@ -102,7 +102,7 @@ export async function POST(request: NextRequest) {
     const previousUri = existing.atUri
     const result = await publishHypercertToAtProto(requestId, getAtProtoOrgDid(), { force })
     if (!result.success) {
-      return NextResponse.json({ error: result.error }, { status: 500 })
+      return NextResponse.json({ error: result.error }, { status: result.conflict ? 409 : 500 })
     }
 
     return NextResponse.json({

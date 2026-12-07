@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
           error: result.error ?? 'Publish failed',
           previousError: existing.atPublishError ?? null,
         },
-        { status: 500 }
+        { status: result.conflict ? 409 : 500 }
       )
     }
 
