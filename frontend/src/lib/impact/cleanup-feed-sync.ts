@@ -10,6 +10,9 @@ import {
 } from '@/lib/impact/indexer'
 import type { ImpactEntry } from '@/lib/impact/types'
 import { isAddress, type Address } from 'viem'
+import { getSubmissionAddress } from '@/lib/blockchain/active-contracts'
+import { findApprovalTxHash } from '@/lib/impact/approval-tx'
+import { readSubmitterWallet, type SubmitterWallet } from '@/lib/impact/submitter-wallet'
 import { parseCoordsFromContractRaw } from '@/lib/impact/coords-from-contract'
 import { formatLocationLabel } from '@/lib/impact/location-label'
 import { reverseGeocodePlaceName, usesLatinScript } from '@/lib/impact/reverse-geocode'
@@ -57,6 +60,44 @@ async function fetchImpactReportPermissions(impactCid: string) {
   }
 }
 
+/** Chain reads are retried on the next sync; until then keep what an earlier sync proved. */
+async function resolveSubmitterWallet(
+  submitter: string,
+  existing: CleanupFeedRow | null
+): Promise<SubmitterWallet> {
+  try {
+    return await readSubmitterWallet(submitter as Address)
+  } catch (e) {
+    console.warn(`[cleanup-feed] submitter wallet read failed for ${submitter}:`, e)
+    if (existing?.submitter.toLowerCase() === submitter.toLowerCase()) {
+      return { submitterKind: existing.submitter_kind, ownerWallet: existing.owner_wallet }
+    }
+    return { submitterKind: null, ownerWallet: null }
+  }
+}
+
+async function resolveApprovalTxHash(params: {
+  contract: Address | undefined
+  submissionId: bigint
+  submitter: string
+  processedTimestamp: bigint
+  existing: CleanupFeedRow | null
+}): Promise<string | null> {
+  const { contract, submissionId, submitter, processedTimestamp, existing } = params
+  const sameApproval =
+    existing?.submitter.toLowerCase() === submitter.toLowerCase() &&
+    existing.verified_at != null &&
+    new Date(existing.verified_at).getTime() === Number(processedTimestamp) * 1000
+  if (sameApproval && existing.approval_tx_hash) return existing.approval_tx_hash
+  if (!contract) return null
+  try {
+    return await findApprovalTxHash({ contract, submissionId, processedTimestamp })
+  } catch (e) {
+    console.warn(`[cleanup-feed] approval tx lookup failed for ${submissionId}:`, e)
+    return null
+  }
+}
+
 async function mapEntryToFeedRow(
   entry: ImpactEntry,
   existing: CleanupFeedRow | null,
@@ -100,11 +141,25 @@ async function mapEntryToFeedRow(
       ? identity.publicAddress.toLowerCase()
       : identity?.publicAddress.toLowerCase() ?? null
 
+  const [submitterWallet, approvalTxHash] = await Promise.all([
+    resolveSubmitterWallet(entry.submitter, existing),
+    resolveApprovalTxHash({
+      contract: submissionAddress ?? getSubmissionAddress(),
+      submissionId: onChainId,
+      submitter: entry.submitter,
+      processedTimestamp: details.processedTimestamp ?? 0n,
+      existing,
+    }),
+  ])
+
   const row: Omit<CleanupFeedRow, 'created_at'> = {
     submission_id: entry.submissionId,
     chain_id: REQUIRED_CHAIN_ID,
     submitter: entry.submitter.toLowerCase(),
     eoa_address: eoaAddress,
+    submitter_kind: submitterWallet.submitterKind,
+    owner_wallet: submitterWallet.ownerWallet,
+    approval_tx_hash: approvalTxHash,
     submitted_at: bigintToIso(details.timestamp, entry.timestamp * 1000),
     verified_at:
       bigintToIso(details.processedTimestamp) ??
