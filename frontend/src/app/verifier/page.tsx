@@ -38,7 +38,9 @@ import { TrashAthleteVerifierSection } from '@/components/verifier/TrashAthleteV
 import { FundingApplicationsVerifierSection } from '@/components/verifier/FundingApplicationsVerifierSection'
 import { isAdminOnChain } from '@/lib/verifier/admin-check'
 import { filterExcludedSubmissionIds } from '@/lib/submission/excluded-ids'
-import { getActiveAppChainId } from '@/lib/blockchain/active-contracts'
+import { getActiveAppChainId, getSubmissionAddress } from '@/lib/blockchain/active-contracts'
+import { VoidCleanupControl } from '@/components/verifier/VoidCleanupControl'
+import { buildVoidCleanupMessage, type CleanupVoid, type CleanupVoidList } from '@/lib/impact/void-mark'
 import { getExperienceDisplay } from '@/lib/blockchain/experience-display'
 import { isRobinhoodExperience } from '@/lib/blockchain/chain-preference'
 import type { TrashAthleteChallenge } from '@/lib/trash-athlete/types'
@@ -88,6 +90,8 @@ export default function VerifierPage() {
     const [isAdminUser, setIsAdminUser] = useState(false)
     const [needsSignature, setNeedsSignature] = useState(false)
     const [cleanups, setCleanups] = useState<CleanupSubmission[]>([])
+    /** Null until loaded, and on networks whose cleanups the server does not keep void marks for. */
+    const [voids, setVoids] = useState<Map<string, CleanupVoid> | null>(null)
     const [processingId, setProcessingId] = useState<bigint | null>(null)
     const [error, setError] = useState<string | null>(null)
     const [hypercertRequests, setHypercertRequests] = useState<HypercertRequest[]>([])
@@ -302,7 +306,46 @@ export default function VerifierPage() {
         })
     }
 
+    const fetchVoids = async () => {
+        try {
+            const res = await fetch('/api/verifier/void', { cache: 'no-store' })
+            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            const list = (await res.json()) as CleanupVoidList
+            const sameSource =
+                list.chainId === getActiveAppChainId() &&
+                list.contract === getSubmissionAddress()?.toLowerCase()
+            setVoids(sameSource ? new Map(list.items.map((v) => [v.submissionId, v])) : null)
+        } catch (err) {
+            console.error('Error loading void marks:', err)
+            setVoids(null)
+        }
+    }
+
+    const handleVoid = async (submissionId: string, reason: string) => {
+        const contract = getSubmissionAddress()
+        if (!address || !contract) throw new Error('Wallet not connected')
+        const signed = {
+            chainId: getActiveAppChainId(),
+            contract,
+            submissionId,
+            reason,
+            verifier: address,
+            timestamp: Date.now(),
+        }
+        const signature = await signMessageForWallet({ message: buildVoidCleanupMessage(signed) })
+        const res = await fetch('/api/verifier/void', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...signed, signature }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data?.void) throw new Error(data?.error || 'Failed to void the cleanup')
+        const mark = data.void as CleanupVoid
+        setVoids((prev) => new Map(prev ?? []).set(submissionId, mark))
+    }
+
     const fetchCleanups = async () => {
+        void fetchVoids()
         try {
             const count = await getCleanupCounter()
             const submissions: CleanupSubmission[] = []
@@ -1539,11 +1582,21 @@ export default function VerifierPage() {
                                     <div className="p-4">
                                         <div className="mb-2 flex items-center justify-between">
                                             <span className="font-mono text-xs text-gray-400">ID: {cleanup.id.toString()}</span>
-                                            <span className="rounded-full bg-green-500/20 px-2 py-0.5 text-xs text-green-500">Verified</span>
+                                            {voids?.has(cleanup.id.toString()) ? (
+                                                <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-xs text-red-400">Void</span>
+                                            ) : (
+                                                <span className="rounded-full bg-green-500/20 px-2 py-0.5 text-xs text-green-500">Verified</span>
+                                            )}
                                         </div>
                                         <p className="min-w-0 font-mono text-[11px] leading-snug text-gray-400 break-all">
                                             User: {cleanup.user}
                                         </p>
+                                        {voids && (isVerifierUser || isAdminUser) ? (
+                                            <VoidCleanupControl
+                                                current={voids.get(cleanup.id.toString())}
+                                                onVoid={(reason) => handleVoid(cleanup.id.toString(), reason)}
+                                            />
+                                        ) : null}
                                     </div>
                                 </div>
                             ))}
