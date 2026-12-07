@@ -12,6 +12,8 @@ export interface AtProtoPublishResult {
   atUri?: string
   atCid?: string
   error?: string
+  /** Not published because a cleanup is already used elsewhere. */
+  conflict?: boolean
 }
 
 export interface CleanupPhoto {

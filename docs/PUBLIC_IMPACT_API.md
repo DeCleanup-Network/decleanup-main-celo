@@ -17,8 +17,9 @@ Read-only JSON endpoints for the marketing / landing site. Data comes from **ver
 |----------|--------|---------|-----------|
 | `/api/impact/global` | GET | Hero counters, charts, aggregates | ~1 hour |
 | `/api/impact/cleanups` | GET | Paginated feed of verified cleanups | ~5 minutes |
+| `/api/impact/uses` | GET | Register of cleanups already in a Hypercert or offered for sale | none |
 
-Both endpoints trigger a background refresh when cached feed data is older than ~60 minutes. No action is required from the landing site.
+`/global` and `/cleanups` trigger a background refresh when cached feed data is older than ~60 minutes. No action is required from the landing site.
 
 **Location on the cleanups feed:** GPS comes from the on-chain submission. During indexing, the dapp reverse-geocodes coordinates to a place name (e.g. `"Ko Pha-ngan, Thailand"`) via [OpenStreetMap Nominatim](https://nominatim.org/) with **`accept-language=en`**, then picks the first **Latin-script** admin field (many regions keep `city` in Thai but `county` in English, e.g. `Ko Pha-ngan District`). Public responses expose `placeName`, rounded `coordinates`, and full-precision `latitude` / `longitude`. Site categories such as beach or park are **not** included in `location` (use `impact.wasteTypes` for waste type).
 
@@ -293,6 +294,88 @@ Photo URLs use the dapp IPFS proxy. Prefix relative paths with `https://dapp.dec
 
 ---
 
+## 3. Used cleanups
+
+One cleanup enters at most one Hypercert and is offered for sale at most once. This register keeps both.
+
+| Already recorded | New Hypercert | Sale |
+|---|---|---|
+| nothing | allowed | allowed |
+| in a Hypercert | refused | allowed |
+| sold | refused | refused, except a repeat with the same `ref` |
+
+### Read (public)
+
+```http
+GET https://dapp.decleanup.net/api/impact/uses?chainId=42220&contract=0x2f3654f0ad8117c41185c589dcd0ea22522fe5af&submissionId=7,10
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `chainId` | any | Chain of the Submission contract |
+| `contract` | any | Submission contract address |
+| `submissionId` | any | One id, or up to 100 separated by commas |
+| `use` | any | `hypercert` or `marketplace` |
+| `limit` | `100` | 1 to 200 |
+| `offset` | `0` | Rows to skip |
+
+A submission id is unique only within one contract. Pass `chainId` and `contract` when you check an id.
+
+```json
+{
+  "total": 1,
+  "limit": 100,
+  "offset": 0,
+  "items": [
+    {
+      "chainId": 42220,
+      "contract": "0x2f3654f0ad8117c41185c589dcd0ea22522fe5af",
+      "submissionId": "7",
+      "use": "hypercert",
+      "ref": "at://did:plc:example/org.hypercerts.claim.activity/example",
+      "pending": false,
+      "createdAt": "2026-06-29T20:02:28.382+00:00"
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `use` | string | `hypercert` or `marketplace` |
+| `ref` | string \| null | `at://` link of the Hypercert, or the marketplace's own reference. `null` while a Hypercert request is not published |
+| `pending` | boolean | `true` for a Hypercert request that is not published yet. It is released if the request is withdrawn or rejected |
+| `createdAt` | string | ISO 8601, when the cleanup was recorded |
+
+A cleanup with no row is unused. An error is not an answer: do not list a cleanup when this read fails.
+
+### Write (Regen Bazaar only)
+
+```http
+POST https://dapp.decleanup.net/api/impact/uses
+Authorization: Bearer <shared secret>
+Content-Type: application/json
+
+{
+  "chainId": 42220,
+  "contract": "0x2f3654f0ad8117c41185c589dcd0ea22522fe5af",
+  "submissionIds": ["7", "10"],
+  "ref": "marketplace-listing-reference"
+}
+```
+
+Records a `marketplace` use for 1 to 400 cleanups, all or nothing. The route does not check that a cleanup exists or is approved; the caller does.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Recorded. `created` is the number of new rows; a repeat with the same `ref` returns `0` |
+| `400` | Invalid body |
+| `401` | Missing or wrong secret, or no secret configured on the server. Nothing is written |
+| `409` | At least one cleanup is recorded under another `ref`, listed in `conflicts`. Nothing is written |
+| `429` | More than 60 requests a minute from one address |
+
+---
+
 ## 4. Integration example
 
 ```javascript
@@ -331,7 +414,7 @@ TypeScript types matching the API are in `frontend/src/lib/impact/cleanup-feed-f
 | `503` | `{ "error": "..." }` | Backend not configured — show “data unavailable” fallback |
 | `500` | `{ "error": "..." }` | Server error — retry with backoff or show fallback |
 
-`OPTIONS` is supported on both endpoints (returns `204`) for CORS preflight.
+`OPTIONS` is supported on every public endpoint (returns `204`) for CORS preflight.
 
 ---
 
@@ -343,6 +426,7 @@ Responses include CDN-friendly headers:
 |----------|-----------------|
 | `/api/impact/global` | `public, s-maxage=3600, stale-while-revalidate=86400` |
 | `/api/impact/cleanups` | `public, s-maxage=300, stale-while-revalidate=3600` |
+| `/api/impact/uses` | `no-store` |
 
 Expect numbers to lag new on-chain verifications by up to the cache window (plus indexing time). For a marketing site this is usually fine.
 
@@ -360,6 +444,8 @@ Data appears automatically after:
 No setup or API keys are required on the landing site side.
 
 **Place names:** After deploy, run migration `20260603_cleanup_feed_place_name.sql`, then **`POST /api/impact/sync`** (internal). Sync re-geocodes rows when `placeName`/`label` are missing or still in a non-Latin script (e.g. old Thai labels). Landing CDN cache on `/api/impact/cleanups` is ~5 minutes.
+
+**Used cleanups:** Run migration `20261207_create_impact_uses.sql` **before** the deploy; it also records the cleanups of Hypercerts already published. Writes stay closed until `REGEN_BAZAAR_USES_SECRET` is set.
 
 ---
 
