@@ -160,6 +160,7 @@ export async function getCleanupFeedRow(
   return data ? rowFromDb(data as DbRow) : null
 }
 
+/** Approved cleanups only. Owners' metadata can create a row before approval; it has no `verified_at`. */
 export async function listCleanupFeed(params: {
   chainId: number
   limit: number
@@ -172,6 +173,7 @@ export async function listCleanupFeed(params: {
     .from('cleanup_feed')
     .select('*', { count: 'exact', head: true })
     .eq('chain_id', chainId)
+    .not('verified_at', 'is', null)
   for (const id of excluded) {
     countQuery = countQuery.neq('submission_id', id)
   }
@@ -184,6 +186,7 @@ export async function listCleanupFeed(params: {
     .from('cleanup_feed')
     .select('*')
     .eq('chain_id', chainId)
+    .not('verified_at', 'is', null)
   for (const id of excluded) {
     listQuery = listQuery.neq('submission_id', id)
   }
