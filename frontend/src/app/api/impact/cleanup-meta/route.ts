@@ -18,6 +18,7 @@ import { buildCleanupSummary } from '@/lib/impact/cleanup-feed-format'
 import {
   getCleanupFeedRow,
   isCleanupFeedConfigured,
+  NEVER_CHAIN_SYNCED_AT,
   upsertCleanupFeedRows,
 } from '@/lib/supabase/cleanup-feed'
 import { isAddress, verifyMessage, type Hex } from 'viem'
@@ -111,7 +112,6 @@ export async function POST(request: NextRequest) {
     const amountKg = recyclablesUnitToKg(amount, unit)
     const amountDisplay = formatRecyclablesDisplay(amount, unit)
     const existing = await getCleanupFeedRow(REQUIRED_CHAIN_ID, submissionId)
-    const nowIso = new Date().toISOString()
 
     const base = existing ?? {
       submission_id: submissionId,
@@ -142,15 +142,15 @@ export async function POST(request: NextRequest) {
       impact_ipfs_cid: (details.impactFormDataHash || '').replace(/^ipfs:\/\//, ''),
       optional_video_cid: '',
       summary: '',
-      synced_at: nowIso,
+      synced_at: NEVER_CHAIN_SYNCED_AT,
     }
 
+    // synced_at stays as the last chain sync left it, so this save does not postpone the next sync.
     const updated = {
       ...base,
       has_recyclables: true,
       recyclables_amount_kg: amountKg,
       recyclables_amount_display: amountDisplay,
-      synced_at: nowIso,
       summary: '',
     }
     updated.summary = buildCleanupSummary(updated)
