@@ -6,6 +6,11 @@ class NodeWindowEnvironment extends NodeEnvironment {
   async setup() {
     await super.setup()
     this.global.window = this.global
+    // Chain constants read the saved network at import time.
+    Object.defineProperty(this.global, 'localStorage', {
+      value: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+      configurable: true,
+    })
   }
 }
 
