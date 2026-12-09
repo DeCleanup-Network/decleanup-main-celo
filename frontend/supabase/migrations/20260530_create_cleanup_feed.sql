@@ -1,4 +1,5 @@
 -- Public cleanup feed for landing page (verified cleanups + impact metrics).
+-- Anon/authenticated see only approved rows (see 20261209_cleanup_feed_read_verified_only).
 -- Synced from Submission contract + IPFS by /api/impact/sync (service role).
 
 create table if not exists public.cleanup_feed (
@@ -45,4 +46,4 @@ create policy "cleanup_feed_read_all"
 on public.cleanup_feed
 for select
 to anon, authenticated
-using (true);
+using (verified_at is not null);

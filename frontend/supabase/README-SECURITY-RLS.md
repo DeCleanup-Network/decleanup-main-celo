@@ -27,6 +27,7 @@ Adds explicit `api_access_denied` policies (`USING (false)`). Same security as b
 - **Auth.js / Prisma:** `DATABASE_URL` (direct Postgres) - not subject to PostgREST.
 - **Airdrop, cDCU, verifier, hypercerts:** `SUPABASE_SERVICE_ROLE_KEY` on the server (bypasses RLS).
 - **Impact portfolio public read:** `impact_portfolios` keeps `impact_portfolios_read_all` for anon SELECT only.
+- **Cleanup feed public read:** `cleanup_feed_read_verified` lets anon/authenticated SELECT only rows with `verified_at is not null`. Unapproved rows stay in the table for the sync (service role sees all). Migration `20261209_cleanup_feed_read_verified_only.sql`.
 
 ## Required env (Vercel)
 
