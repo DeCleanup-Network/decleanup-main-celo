@@ -37,6 +37,12 @@ export type CleanupFeedRow = {
   created_at: string
 }
 
+/**
+ * `synced_at` of a row that no chain sync has written yet (created by an owner metadata save).
+ * Only `syncCleanupFeedFromChain` sets a real time, so `getLatestFeedSyncAt` measures chain syncs only.
+ */
+export const NEVER_CHAIN_SYNCED_AT = '1970-01-01T00:00:00.000Z'
+
 type DbRow = Database['public']['Tables']['cleanup_feed']['Row']
 type DbInsert = Database['public']['Tables']['cleanup_feed']['Insert']
 
@@ -243,7 +249,6 @@ export async function updateRecyclablesMeta(params: {
     .update({
       recyclables_amount_kg: amountKg,
       recyclables_amount_display: amountDisplay,
-      synced_at: new Date().toISOString(),
     })
     .eq('chain_id', chainId)
     .eq('submission_id', submissionId)

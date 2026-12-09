@@ -9,6 +9,7 @@ import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
 import {
   getCleanupFeedRow,
   isCleanupFeedConfigured,
+  NEVER_CHAIN_SYNCED_AT,
   upsertCleanupFeedRows,
 } from '@/lib/supabase/cleanup-feed'
 import { parseJsonBody } from '@/lib/server/api-request-guards'
@@ -81,7 +82,6 @@ export async function POST(request: NextRequest) {
     }
 
     const existing = await getCleanupFeedRow(REQUIRED_CHAIN_ID, submissionId)
-    const nowIso = new Date().toISOString()
 
     const base = existing ?? {
       submission_id: submissionId,
@@ -112,16 +112,11 @@ export async function POST(request: NextRequest) {
       impact_ipfs_cid: (details.impactFormDataHash || '').replace(/^ipfs:\/\//, ''),
       optional_video_cid: '',
       summary: '',
-      synced_at: nowIso,
+      synced_at: NEVER_CHAIN_SYNCED_AT,
     }
 
-    await upsertCleanupFeedRows([
-      {
-        ...base,
-        optional_video_cid: cleanCid,
-        synced_at: nowIso,
-      },
-    ])
+    // synced_at stays as the last chain sync left it, so this save does not postpone the next sync.
+    await upsertCleanupFeedRows([{ ...base, optional_video_cid: cleanCid }])
 
     return NextResponse.json({ ok: true, submissionId, optionalVideoCid: cleanCid })
   } catch (e) {
