@@ -6,6 +6,7 @@
 import { NextResponse } from 'next/server'
 import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
 import { ensureCleanupFeedSynced } from '@/lib/impact/cleanup-feed-sync'
+import { loadFeedVoids } from '@/lib/impact/feed-voids'
 import { getCleanupFeedGlobalStats, isCleanupFeedConfigured } from '@/lib/supabase/cleanup-feed'
 
 export const runtime = 'nodejs'
@@ -39,7 +40,8 @@ export async function GET() {
     }
 
     await ensureCleanupFeedSynced({ maxAgeMinutes: 60 })
-    const stats = await getCleanupFeedGlobalStats(REQUIRED_CHAIN_ID)
+    const voidOf = await loadFeedVoids(REQUIRED_CHAIN_ID)
+    const stats = await getCleanupFeedGlobalStats(REQUIRED_CHAIN_ID, (id) => voidOf(id) !== null)
 
     const wasteTypeBreakdown = Object.entries(stats.wasteTypeCounts)
       .map(([type, count]) => ({

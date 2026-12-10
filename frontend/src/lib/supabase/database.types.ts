@@ -225,6 +225,28 @@ export interface Database {
         }
         Relationships: []
       }
+      cleanup_voids: {
+        Row: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          voided_at: string
+          void_reason: string
+          voided_by: string
+        }
+        Insert: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          voided_at?: string
+          void_reason: string
+          voided_by: string
+        }
+        Update: {
+          void_reason?: string
+        }
+        Relationships: []
+      }
       impact_portfolios: {
         Row: {
           address: string

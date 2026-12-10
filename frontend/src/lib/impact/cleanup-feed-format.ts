@@ -1,4 +1,5 @@
 import type { CleanupFeedRow } from '@/lib/supabase/cleanup-feed'
+import type { CleanupVoidRow } from '@/lib/supabase/cleanup-voids'
 import { formatApproxCoords } from '@/lib/impact/location-label'
 import { estimatePlasticCo2eKg } from '@/lib/impact/portfolio-display'
 import { hashToProxyDisplayUrl } from '@/lib/impact/public-portfolio-shared'
@@ -108,9 +109,15 @@ export type PublicCleanupFeedItem = {
   }
   summary: string
   syncedAt: string
+  /** Set when a verifier voided the cleanup in the app. The approval stays onchain. */
+  voidedAt: string | null
+  voidReason: string | null
 }
 
-export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem {
+export function rowToPublicFeedItem(
+  row: CleanupFeedRow,
+  voidMark: Pick<CleanupVoidRow, 'voided_at' | 'void_reason'> | null = null
+): PublicCleanupFeedItem {
   const beforePhotoUrl = row.before_photo_cid
     ? hashToProxyDisplayUrl(row.before_photo_cid)
     : null
@@ -166,5 +173,7 @@ export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem 
     },
     summary: row.summary || buildCleanupSummary(row),
     syncedAt: row.synced_at,
+    voidedAt: voidMark?.voided_at ?? null,
+    voidReason: voidMark?.void_reason ?? null,
   }
 }

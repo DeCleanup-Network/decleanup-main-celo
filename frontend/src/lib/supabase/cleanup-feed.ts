@@ -328,7 +328,11 @@ export async function updateRecyclablesMeta(params: {
   if (error) throw new Error(`Failed to update recyclables meta: ${error.message}`)
 }
 
-export async function getCleanupFeedGlobalStats(chainId: number): Promise<{
+/** Totals over verified cleanups. `isVoid` says which ones a verifier voided; they do not count. */
+export async function getCleanupFeedGlobalStats(
+  chainId: number,
+  isVoid: (submissionId: string) => boolean
+): Promise<{
   totalCleanups: number
   totalWeightKg: number
   totalAreaSqm: number
@@ -376,6 +380,7 @@ export async function getCleanupFeedGlobalStats(chainId: number): Promise<{
 
   for (const row of rows) {
     if (isExcludedSubmissionId(row.submission_id ?? '')) continue
+    if (isVoid(row.submission_id)) continue
     totalCleanups += 1
     totalWeightKg += row.weight_kg ?? 0
     totalAreaSqm += row.area_sqm ?? 0

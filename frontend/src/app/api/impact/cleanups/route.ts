@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
 import { rowToPublicFeedItem } from '@/lib/impact/cleanup-feed-format'
 import { ensureCleanupFeedSynced } from '@/lib/impact/cleanup-feed-sync'
+import { loadFeedVoids } from '@/lib/impact/feed-voids'
 import { isCleanupFeedConfigured, listCleanupFeed } from '@/lib/supabase/cleanup-feed'
 
 export const runtime = 'nodejs'
@@ -42,6 +43,7 @@ export async function GET(request: NextRequest) {
 
     await ensureCleanupFeedSynced({ maxAgeMinutes: 60 })
 
+    const voidOf = await loadFeedVoids(REQUIRED_CHAIN_ID)
     const { items, total } = await listCleanupFeed({
       chainId: REQUIRED_CHAIN_ID,
       limit,
@@ -54,7 +56,7 @@ export async function GET(request: NextRequest) {
         total,
         limit,
         offset,
-        items: items.map(rowToPublicFeedItem),
+        items: items.map((row) => rowToPublicFeedItem(row, voidOf(row.submission_id))),
         lastUpdated: items[0]?.synced_at ?? null,
       },
       { headers: { ...CORS_HEADERS, 'Cache-Control': CACHE_HEADER } }

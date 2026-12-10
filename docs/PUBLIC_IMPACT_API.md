@@ -16,6 +16,7 @@ Read-only JSON endpoints for the marketing / landing site. Data comes from **ver
 | Endpoint | Method | Purpose | CDN cache |
 |----------|--------|---------|-----------|
 | `/api/impact/global` | GET | Hero counters, charts, aggregates | ~1 hour |
+| `/api/impact/cleanups/{id}` | GET | One cleanup by id, void ones included | ~1 minute |
 | `/api/impact/cleanups` | GET | Paginated feed of verified cleanups | ~5 minutes |
 
 Both endpoints trigger a background refresh when cached feed data is older than ~60 minutes. No action is required from the landing site.
@@ -64,7 +65,7 @@ No query parameters. No request body.
 |-------|------|-------|
 | `project` | string | Always `"DeCleanup Network"` |
 | `chainId` | number | Always `42220` (Celo mainnet) |
-| `metrics.total_cleanups_verified` | number | Count of verified cleanups in the feed |
+| `metrics.total_cleanups_verified` | number | Count of verified cleanups in the feed. Void cleanups are left out of this and every other metric |
 | `metrics.total_weight_kg` | number | Sum of waste removed (kg), 1 decimal |
 | `metrics.total_area_sqm` | number | Sum of area cleared (m²), 1 decimal |
 | `metrics.total_bags` | number | Sum of bags collected |
@@ -174,7 +175,9 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
         "afterPhotoUrl": "https://dapp.decleanup.net/api/ipfs/fetch?url=..."
       },
       "summary": "Removed 12.5 kg of waste · at Lisbon, Portugal · 38.7°, -9.4° · recycled 3.2 kg · 200 m² cleared · 8 bags collected",
-      "syncedAt": "2026-05-30T13:05:15.496Z"
+      "syncedAt": "2026-05-30T13:05:15.496Z",
+      "voidedAt": null,
+      "voidReason": null
     }
   ]
 }
@@ -185,7 +188,7 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 | Field | Type | Notes |
 |-------|------|-------|
 | `chainId` | number | Always `42220` |
-| `total` | number | Total verified cleanups (for pagination) |
+| `total` | number | Total verified cleanups, void ones included (for pagination) |
 | `limit` | number | Applied page size |
 | `offset` | number | Applied offset |
 | `items` | array | Cleanup objects (see below) |
@@ -226,6 +229,8 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 | `media.hasPublicPhotos` | boolean | `true` when any photo URL is present |
 | `summary` | string | Pre-built card copy — use as subtitle or teaser |
 | `syncedAt` | string | ISO 8601 — when this row was last indexed |
+| `voidedAt` | string \| null | ISO 8601 — when a verifier voided the cleanup. `null` when it is not void |
+| `voidReason` | string \| null | Why it was voided |
 
 ### Display notes
 
@@ -235,6 +240,20 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 - **Photos** — URLs point at the dapp IPFS proxy (`/api/ipfs/fetch?url=…`). On production they are usually absolute (`https://dapp.decleanup.net/...`). If you receive a path starting with `/`, prefix with the base URL.
 - **Map pins** — Use `location.latitude` / `location.longitude` when both are non-null; skip items with missing coordinates.
 - **Pagination** — Increment `offset` by `limit` until `offset >= total`.
+
+### Void cleanups
+
+A verifier can void a cleanup that should not have been approved. The contract cannot reverse an approval, so the cleanup stays approved onchain and the void is a record in the app. A void cleanup leaves the totals of `/api/impact/global`, and stays in the feed and readable by id with `voidedAt` and `voidReason`. Skip items where `voidedAt` is not `null` when you show verified work.
+
+**Void marks:** Run migration `20261207_create_cleanup_voids.sql` **before** the deploy. The public endpoints read this table and fail without it.
+
+### One cleanup by id
+
+```http
+GET https://dapp.decleanup.net/api/impact/cleanups/123
+```
+
+Returns one item with the same fields as the feed. `404` means the id is not a verified cleanup of the public feed; `400` means it is not a valid id. A void shows here within 3 minutes. The feed and the totals keep their longer caches, so check by id before you rely on a cleanup, and do not rely on it when this read fails.
 
 ### Recent Verifications table (decleanup.net)
 
@@ -351,6 +370,7 @@ Responses include CDN-friendly headers:
 | Endpoint | `Cache-Control` |
 |----------|-----------------|
 | `/api/impact/global` | `public, s-maxage=3600, stale-while-revalidate=86400` |
+| `/api/impact/cleanups/{id}` | `public, s-maxage=60, stale-while-revalidate=120` |
 | `/api/impact/cleanups` | `public, s-maxage=300, stale-while-revalidate=3600` |
 
 Expect numbers to lag new on-chain verifications by up to the cache window (plus indexing time). For a marketing site this is usually fine.
