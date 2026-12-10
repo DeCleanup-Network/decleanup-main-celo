@@ -9,6 +9,8 @@ import {
   recordAtProtoError,
   updateHypercertRequestStatus,
 } from '@/lib/supabase/hypercert-requests-db'
+import { releaseHypercertUses } from '@/lib/supabase/impact-uses'
+import { logApiError } from '@/lib/server/api-error'
 import { canReviewHypercertOnChain } from '@/lib/verifier/hypercert-review-auth'
 import { isAtProtoEnabled, getAtProtoOrgDid } from '@/lib/blockchain/hypercerts/atproto'
 import { publishHypercertToAtProto } from '@/lib/blockchain/hypercerts/atproto-publish'
@@ -94,6 +96,11 @@ export async function POST(request: NextRequest) {
       reviewedAt: Date.now(),
       rejectionReason: body.action === 'reject' ? body.reason : undefined,
     })
+
+    if (nextStatus === 'REJECTED') {
+      // If this fails, the next claim on these cleanups sees the rejection and frees them.
+      await releaseHypercertUses(requestId).catch((e) => logApiError('hypercerts/review release', e))
+    }
 
     // Publish to Hyperscan when verifier approves (server AT credentials).
     let publishWarning: string | undefined

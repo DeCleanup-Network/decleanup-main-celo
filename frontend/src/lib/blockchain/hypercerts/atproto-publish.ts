@@ -7,6 +7,7 @@ import {
   getCleanupPhotosBySubmissionId,
   getImpactEntriesByRequestId,
 } from '@/lib/impact/queries'
+import { claimCleanupsForRequest } from './cleanup-claims'
 import { mapToAtProtoRecords } from './atproto/mapper'
 import {
   publishActivity,
@@ -56,6 +57,16 @@ export async function publishHypercertToAtProto(
     // Idempotency: if already published, return existing unless force republish
     if (request.atUri && !options?.force) {
       return { success: true, atUri: request.atUri, atCid: request.atCid }
+    }
+
+    // A new certificate may not count a cleanup that was used or sold since the request.
+    // Republishing a live one adds no cleanups, so a later sale does not block it.
+    if (!request.atUri) {
+      const refusal = await claimCleanupsForRequest(request)
+      if (refusal) {
+        await recordAtProtoError(requestId, refusal)
+        return { success: false, error: refusal, conflict: true }
+      }
     }
 
     // 2. Fetch impact entries and photos (best-effort enrichment)

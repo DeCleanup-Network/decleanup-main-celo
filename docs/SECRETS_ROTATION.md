@@ -5,6 +5,7 @@ Rotate on a schedule or immediately after exposure (terminal paste, leaked `.env
 | Secret | Where | Action |
 |--------|-------|--------|
 | `IMPACT_SYNC_SECRET` | Vercel, VPS `.env.local` | `openssl rand -hex 32` → update env → redeploy |
+| `REGEN_BAZAAR_USES_SECRET` | Vercel + Regen Bazaar server | `openssl rand -hex 32` → update both sides → redeploy both |
 | `GPU_SHARED_SECRET` | VPS frontend + `gpu-inference-service/.env.gpu` | New random string → restart `decleanup` + `decleanup-gpu` |
 | `ML_PROXY_SHARED_SECRET` | Vercel + ML host | Match on both sides → redeploy both |
 | `CLAIM_VAULT_AUTHORIZED_SIGNER_PRIVATE_KEY` | Vercel/VPS only | Deploy new signer wallet → `ClaimVault.setAuthorizedSigner` onchain → update env |

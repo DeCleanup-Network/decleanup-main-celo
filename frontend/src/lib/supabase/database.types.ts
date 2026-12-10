@@ -369,6 +369,28 @@ export interface Database {
         }
         Relationships: []
       }
+      impact_uses: {
+        Row: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          use: 'hypercert' | 'marketplace'
+          ref: string
+          created_at: string
+        }
+        Insert: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          use: 'hypercert' | 'marketplace'
+          ref: string
+          created_at?: string
+        }
+        Update: {
+          ref?: string
+        }
+        Relationships: []
+      }
       hypercert_requests: {
         Row: {
           id: string
