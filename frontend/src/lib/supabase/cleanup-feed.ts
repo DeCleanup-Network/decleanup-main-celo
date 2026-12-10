@@ -224,6 +224,64 @@ export async function upsertCleanupFeedRows(
   return rows.length
 }
 
+export type CleanupFeedColumnPatch = Partial<
+  Pick<
+    CleanupFeedRow,
+    | 'optional_video_cid'
+    | 'recyclables_amount_kg'
+    | 'recyclables_amount_display'
+    | 'has_recyclables'
+    | 'summary'
+  >
+>
+
+/**
+ * Writes only the given columns of an existing row, so a chain sync that landed
+ * after the caller's read is not overwritten. Returns false when there is no row.
+ */
+export async function patchCleanupFeedColumns(
+  chainId: number,
+  submissionId: string,
+  patch: CleanupFeedColumnPatch
+): Promise<boolean> {
+  const { data, error } = await getSupabase()
+    .from('cleanup_feed')
+    .update(patch)
+    .eq('chain_id', chainId)
+    .eq('submission_id', submissionId)
+    .select('submission_id')
+
+  if (error) throw new Error(`Failed to update cleanup feed columns: ${error.message}`)
+  return (data?.length ?? 0) > 0
+}
+
+/** Inserts a row only when none exists; a row created concurrently is left untouched. */
+export async function insertCleanupFeedRowIfMissing(
+  row: Omit<CleanupFeedRow, 'created_at'>
+): Promise<void> {
+  const { error } = await getSupabase()
+    .from('cleanup_feed')
+    .upsert([rowToInsert(row)], { onConflict: 'chain_id,submission_id', ignoreDuplicates: true })
+
+  if (error) throw new Error(`Failed to insert cleanup feed row: ${error.message}`)
+}
+
+/**
+ * Patch the given columns; when the row does not exist yet, insert `fallback` (which already
+ * carries the patch) without overwriting a row created in between, then patch again if it lost.
+ */
+export async function patchOrInsertCleanupFeedRow(
+  chainId: number,
+  submissionId: string,
+  patch: CleanupFeedColumnPatch,
+  fallback: Omit<CleanupFeedRow, 'created_at'>
+): Promise<void> {
+  if (await patchCleanupFeedColumns(chainId, submissionId, patch)) return
+  await insertCleanupFeedRowIfMissing(fallback)
+  // Idempotent: also covers the case where a concurrent insert won the race.
+  await patchCleanupFeedColumns(chainId, submissionId, patch)
+}
+
 export async function deleteCleanupFeedRows(
   chainId: number,
   submissionIds: string[]
