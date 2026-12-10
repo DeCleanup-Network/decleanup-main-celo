@@ -9,6 +9,11 @@ export type CleanupFeedRow = {
   submitter: string
   /** Public identity for portfolio links; null for external wallets without mapping. */
   eoa_address: string | null
+  /** What `submitter` is onchain; null when unknown. */
+  submitter_kind: 'eoa' | 'safe' | null
+  /** Ordinary wallet behind `submitter`, read onchain; null when unknown or shared. */
+  owner_wallet: string | null
+  approval_tx_hash: string | null
   submitted_at: string | null
   verified_at: string | null
   latitude: number | null
@@ -87,6 +92,9 @@ function rowFromDb(data: DbRow): CleanupFeedRow {
     chain_id: data.chain_id,
     submitter: data.submitter,
     eoa_address: (data as DbRow & { eoa_address?: string | null }).eoa_address ?? null,
+    submitter_kind: data.submitter_kind ?? null,
+    owner_wallet: data.owner_wallet ?? null,
+    approval_tx_hash: data.approval_tx_hash ?? null,
     submitted_at: data.submitted_at,
     verified_at: data.verified_at,
     latitude: data.latitude,
@@ -123,6 +131,9 @@ function rowToInsert(row: Omit<CleanupFeedRow, 'created_at'>): DbInsert {
     chain_id: row.chain_id,
     submitter: row.submitter.toLowerCase(),
     eoa_address: row.eoa_address?.toLowerCase() ?? null,
+    submitter_kind: row.submitter_kind,
+    owner_wallet: row.owner_wallet?.toLowerCase() ?? null,
+    approval_tx_hash: row.approval_tx_hash,
     submitted_at: row.submitted_at,
     verified_at: row.verified_at,
     latitude: row.latitude,
