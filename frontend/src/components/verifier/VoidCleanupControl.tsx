@@ -3,30 +3,89 @@
 import { useId, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { type CleanupVoid, VOID_REASON_MAX, VOID_REASON_MIN } from '@/lib/impact/void-mark'
+import {
+  type CleanupVoid,
+  VOID_REASON_MAX,
+  VOID_REASON_MIN,
+  VOID_WINDOW_DAYS,
+} from '@/lib/impact/void-mark'
 
-/** Void mark on an approved cleanup: shows it when set, otherwise lets a verifier set it. */
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/**
+ * Void mark on an approved cleanup. Within the void window a verifier can set it, or lift it
+ * on appeal; after the window it is only shown. The server checks the window again.
+ */
 export function VoidCleanupControl({
   current,
+  windowEndsAt,
   onVoid,
+  onReinstate,
 }: {
   current: CleanupVoid | undefined
+  /** End of the void window in ms; null when the approval time is not known here. */
+  windowEndsAt: number | null
   onVoid: (reason: string) => Promise<void>
+  onReinstate: (reason: string) => Promise<void>
 }) {
-  const id = useId()
-  const [open, setOpen] = useState(false)
-  const [reason, setReason] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const windowOpen = windowEndsAt == null || Date.now() <= windowEndsAt
+  const until = windowEndsAt != null ? ` until ${day(windowEndsAt)}` : ''
 
   if (current) {
     return (
       <div className="mt-3 border-t border-border pt-3 text-sm text-foreground">
         <p>Void since {current.voidedAt.slice(0, 10)}. Still approved onchain.</p>
         <p className="mt-1 break-words">Reason: {current.voidReason}</p>
+        {windowOpen ? (
+          <ReasonForm
+            openLabel="Reinstate on appeal"
+            submitLabel="Reinstate cleanup"
+            note={`The cleanup counts again in the public totals. The void stays in the record with both reasons. Possible once, and only${until}.`}
+            onSubmit={onReinstate}
+            danger={false}
+          />
+        ) : null}
       </div>
     )
   }
+
+  if (!windowOpen) {
+    return (
+      <p className="mt-3 border-t border-border pt-3 text-sm text-muted-foreground">
+        The {VOID_WINDOW_DAYS}-day void window ended on {day(windowEndsAt!)}.
+      </p>
+    )
+  }
+
+  return (
+    <ReasonForm
+      openLabel="Mark as void"
+      submitLabel="Void cleanup"
+      note={`The contract cannot reverse an approval. This is a record in the app: the cleanup leaves the public totals and is shown as void. Rewards do not change. Possible only within ${VOID_WINDOW_DAYS} days of approval${until}, and it can be lifted on appeal in that time.`}
+      onSubmit={onVoid}
+      danger
+    />
+  )
+}
+
+function ReasonForm({
+  openLabel,
+  submitLabel,
+  note,
+  onSubmit,
+  danger,
+}: {
+  openLabel: string
+  submitLabel: string
+  note: string
+  onSubmit: (reason: string) => Promise<void>
+  danger: boolean
+}) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   if (!open) {
     return (
@@ -36,7 +95,7 @@ export function VoidCleanupControl({
         className="mt-3 w-full text-sm"
         onClick={() => setOpen(true)}
       >
-        Mark as void
+        {openLabel}
       </Button>
     )
   }
@@ -45,9 +104,11 @@ export function VoidCleanupControl({
     setPending(true)
     setError(null)
     try {
-      await onVoid(reason.trim())
+      await onSubmit(reason.trim())
+      setOpen(false)
+      setReason('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to void the cleanup')
+      setError(e instanceof Error ? e.message : 'Failed to save')
     } finally {
       setPending(false)
     }
@@ -62,8 +123,7 @@ export function VoidCleanupControl({
       }}
     >
       <p id={`${id}-note`} className="text-sm text-foreground">
-        The contract cannot reverse an approval. This is a record in the app: the cleanup leaves the
-        public totals and is shown as void. Rewards do not change. It cannot be undone here.
+        {note}
       </p>
       <div>
         <label htmlFor={`${id}-reason`} className="mb-1 block text-sm text-foreground">
@@ -88,10 +148,14 @@ export function VoidCleanupControl({
         <Button
           type="submit"
           size="sm"
-          className="flex-1 bg-red-600 text-sm text-white hover:bg-red-700"
+          className={
+            danger
+              ? 'flex-1 bg-red-600 text-sm text-white hover:bg-red-700'
+              : 'flex-1 text-sm'
+          }
           disabled={pending || reason.trim().length < VOID_REASON_MIN}
         >
-          {pending ? <Loader2 className="animate-spin" aria-label="Saving" /> : 'Void cleanup'}
+          {pending ? <Loader2 className="animate-spin" aria-label="Saving" /> : submitLabel}
         </Button>
         <Button
           type="button"
@@ -104,7 +168,7 @@ export function VoidCleanupControl({
             setError(null)
           }}
         >
-          Keep
+          Cancel
         </Button>
       </div>
     </form>

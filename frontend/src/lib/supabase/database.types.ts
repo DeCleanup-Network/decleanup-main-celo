@@ -233,6 +233,9 @@ export interface Database {
           voided_at: string
           void_reason: string
           voided_by: string
+          reinstated_at: string | null
+          reinstate_reason: string | null
+          reinstated_by: string | null
         }
         Insert: {
           chain_id: number
@@ -241,9 +244,15 @@ export interface Database {
           voided_at?: string
           void_reason: string
           voided_by: string
+          reinstated_at?: string | null
+          reinstate_reason?: string | null
+          reinstated_by?: string | null
         }
         Update: {
           void_reason?: string
+          reinstated_at?: string | null
+          reinstate_reason?: string | null
+          reinstated_by?: string | null
         }
         Relationships: []
       }

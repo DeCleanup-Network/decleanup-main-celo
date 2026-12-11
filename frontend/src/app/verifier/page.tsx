@@ -40,7 +40,13 @@ import { isAdminOnChain } from '@/lib/verifier/admin-check'
 import { filterExcludedSubmissionIds } from '@/lib/submission/excluded-ids'
 import { getActiveAppChainId, getSubmissionAddress } from '@/lib/blockchain/active-contracts'
 import { VoidCleanupControl } from '@/components/verifier/VoidCleanupControl'
-import { buildVoidCleanupMessage, type CleanupVoid, type CleanupVoidList } from '@/lib/impact/void-mark'
+import {
+    buildReinstateCleanupMessage,
+    buildVoidCleanupMessage,
+    type CleanupVoid,
+    type CleanupVoidList,
+    voidWindowEndsAt,
+} from '@/lib/impact/void-mark'
 import { getExperienceDisplay } from '@/lib/blockchain/experience-display'
 import { isRobinhoodExperience } from '@/lib/blockchain/chain-preference'
 import type { TrashAthleteChallenge } from '@/lib/trash-athlete/types'
@@ -66,6 +72,8 @@ interface CleanupSubmission {
     recyclablesReceiptHash?: string
     impactFormDataHash?: string
     approver?: string
+    /** Approval time on the contract, in seconds. */
+    processedTimestamp?: bigint
 }
 
 interface VerifierApplicationRow {
@@ -342,6 +350,32 @@ export default function VerifierPage() {
         if (!res.ok || !data?.void) throw new Error(data?.error || 'Failed to void the cleanup')
         const mark = data.void as CleanupVoid
         setVoids((prev) => new Map(prev ?? []).set(submissionId, mark))
+    }
+
+    const handleReinstate = async (submissionId: string, reason: string) => {
+        const contract = getSubmissionAddress()
+        if (!address || !contract) throw new Error('Wallet not connected')
+        const signed = {
+            chainId: getActiveAppChainId(),
+            contract,
+            submissionId,
+            reason,
+            verifier: address,
+            timestamp: Date.now(),
+        }
+        const signature = await signMessageForWallet({ message: buildReinstateCleanupMessage(signed) })
+        const res = await fetch('/api/verifier/void/reinstate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...signed, signature }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data?.ok) throw new Error(data?.error || 'Failed to reinstate the cleanup')
+        setVoids((prev) => {
+            const next = new Map(prev ?? [])
+            next.delete(submissionId)
+            return next
+        })
     }
 
     const fetchCleanups = async () => {
@@ -1594,7 +1628,9 @@ export default function VerifierPage() {
                                         {voids && (isVerifierUser || isAdminUser) ? (
                                             <VoidCleanupControl
                                                 current={voids.get(cleanup.id.toString())}
+                                                windowEndsAt={voidWindowEndsAt(cleanup.processedTimestamp)}
                                                 onVoid={(reason) => handleVoid(cleanup.id.toString(), reason)}
+                                                onReinstate={(reason) => handleReinstate(cleanup.id.toString(), reason)}
                                             />
                                         ) : null}
                                     </div>

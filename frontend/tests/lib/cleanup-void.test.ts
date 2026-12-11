@@ -3,7 +3,7 @@
  */
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { createFakeSupabase } from '../helpers/fake-supabase'
-import { buildVoidCleanupMessage } from '@/lib/impact/void-mark'
+import { buildReinstateCleanupMessage, buildVoidCleanupMessage } from '@/lib/impact/void-mark'
 
 jest.mock('server-only', () => ({}), { virtual: true })
 
@@ -24,7 +24,9 @@ jest.mock('@/lib/blockchain/active-contracts', () => ({
   getSubmissionAddress: () => '0x2f3654f0ad8117c41185c589dcd0ea22522fe5af',
   getActiveAppChainId: () => 42220,
 }))
-const APPROVED_AT = 1783371463n
+// Approval times in seconds: 6 and 7 a day ago (inside the 7-day void window), 8 ten days ago.
+const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000))
+const mockApprovedAt = (id: bigint) => nowSeconds() - (id === 8n ? 10n : 1n) * 86_400n
 jest.mock('@/lib/blockchain/contracts', () => ({
   getCleanupCounter: async () => 8n,
   getCleanupDetails: async (id: bigint) => mockDetails(id),
@@ -35,14 +37,19 @@ function mockDetails(id: bigint) {
   return {
     id,
     user: SUBMITTER,
-    verified: id === 6n || id === 7n,
+    verified: id === 6n || id === 7n || id === 8n,
     rejected: false,
     latitude: 0n,
     longitude: 0n,
-    timestamp: APPROVED_AT,
-    processedTimestamp: APPROVED_AT,
+    timestamp: mockApprovedAt(id),
+    processedTimestamp: mockApprovedAt(id),
   }
 }
+// The feed sync looks these up on the chain; this test is about voids, so it stays offline.
+jest.mock('@/lib/impact/approval-tx', () => ({ findApprovalTxHash: async () => null }))
+jest.mock('@/lib/impact/submitter-wallet', () => ({
+  readSubmitterWallet: async () => ({ submitterKind: 'eoa', ownerWallet: null }),
+}))
 jest.mock('@/lib/wallet/resolve-identity', () => ({ resolveWalletIdentity: async () => null }))
 jest.mock('@/lib/utils/ipfs-gateway-proxy', () => ({ fetchIpfsByCid: jest.fn() }))
 jest.mock('@/lib/server/rate-limit', () => ({
@@ -77,6 +84,27 @@ async function voidCleanup(
   })
   return POST(
     new Request('http://localhost/api/verifier/void', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, signature }),
+    }) as never
+  )
+}
+
+async function reinstate(over: Record<string, unknown> = {}, signer = verifier) {
+  const { POST } = await import('@/app/api/verifier/void/reinstate/route')
+  const body = {
+    chainId: CHAIN_ID,
+    contract: CONTRACT,
+    submissionId: '7',
+    reason: 'Appeal: the photos are from this cleanup',
+    verifier: signer.address as string,
+    timestamp: Date.now(),
+    ...over,
+  }
+  const signature = await signer.signMessage({ message: buildReinstateCleanupMessage(body) })
+  return POST(
+    new Request('http://localhost/api/verifier/void/reinstate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, signature }),
@@ -171,6 +199,84 @@ describe('POST /api/verifier/void', () => {
     await voidCleanup()
     expect((await voidCleanup({ reason: 'A later reason' })).status).toBe(409)
     expect(mockDb.rows('cleanup_voids')[0].void_reason).toBe(REASON)
+  })
+})
+
+describe('void window', () => {
+  it('refuses a void more than 7 days after approval, and says when it ended', async () => {
+    const res = await voidCleanup({ submissionId: '8' })
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/within 7 days of its approval/)
+    expect(mockDb.rows('cleanup_voids')).toHaveLength(0)
+  })
+
+  it('refuses a reinstatement signature used to void', async () => {
+    const { POST } = await import('@/app/api/verifier/void/route')
+    const body = {
+      chainId: CHAIN_ID,
+      contract: CONTRACT,
+      submissionId: '7',
+      reason: REASON,
+      verifier: verifier.address,
+      timestamp: Date.now(),
+    }
+    const signature = await verifier.signMessage({ message: buildReinstateCleanupMessage(body) })
+    const res = await POST(
+      new Request('http://localhost/api/verifier/void', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, signature }),
+      }) as never
+    )
+    expect(res.status).toBe(403)
+  })
+})
+
+describe('POST /api/verifier/void/reinstate', () => {
+  it('lifts a void on appeal, keeps both reasons, and the cleanup counts again', async () => {
+    await voidCleanup()
+    expect((await getGlobal()).metrics.total_cleanups_verified).toBe(1)
+
+    const res = await reinstate()
+    expect(res.status).toBe(200)
+    expect(mockDb.rows('cleanup_voids')).toEqual([
+      expect.objectContaining({
+        submission_id: '7',
+        void_reason: REASON,
+        reinstate_reason: 'Appeal: the photos are from this cleanup',
+        reinstated_by: verifier.address.toLowerCase(),
+        reinstated_at: expect.any(String),
+      }),
+    ])
+    expect((await getGlobal()).metrics.total_cleanups_verified).toBe(2)
+    expect((await (await getById('7')).json()).voidedAt).toBeNull()
+  })
+
+  it('happens once, and a reinstated cleanup cannot be voided again', async () => {
+    await voidCleanup()
+    expect((await reinstate()).status).toBe(200)
+    expect((await reinstate()).status).toBe(409)
+    const again = await voidCleanup({ reason: 'Another try' })
+    expect(again.status).toBe(409)
+    expect((await again.json()).error).toMatch(/reinstated on appeal/)
+  })
+
+  it('refuses a cleanup that is not void, a stranger, and a reinstatement after the window', async () => {
+    expect((await reinstate()).status).toBe(409)
+    await voidCleanup()
+    expect((await reinstate({}, stranger)).status).toBe(403)
+    mockDb.rows('cleanup_voids').push({
+      chain_id: CHAIN_ID,
+      contract: CONTRACT,
+      submission_id: '8',
+      voided_at: '2026-01-01T00:00:00Z',
+      void_reason: REASON,
+      voided_by: verifier.address.toLowerCase(),
+      reinstated_at: null,
+      reinstate_reason: null,
+      reinstated_by: null,
+    })
+    expect((await reinstate({ submissionId: '8' })).status).toBe(409)
+    expect(mockDb.rows('cleanup_voids').every((row) => row.reinstated_at == null)).toBe(true)
   })
 })
 
