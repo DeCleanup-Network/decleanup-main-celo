@@ -6,6 +6,7 @@ import type { CleanupDetails } from '@/lib/blockchain/contracts'
 import type { aggregateUserCleanups } from '@/lib/blockchain/hypercerts/aggregation'
 import type { Address } from 'viem'
 import { proxyIpfsHttpUrl } from '@/lib/utils/ipfs-gateway-proxy'
+import type { CleanupVoid } from '@/lib/impact/void-mark'
 
 export function hashToGatewayUrl(hash: string): string {
   if (!hash) return ''
@@ -56,6 +57,8 @@ export type EnrichedCleanup = {
   areaSqm: number
   /** IPCC AR6 estimate from reported plastic weight (kg CO2e). */
   co2eEstimateKg: number
+  /** Set when a verifier voided this approved cleanup: shown with the reason, left out of totals. */
+  voided?: CleanupVoid | null
 }
 
 export type PublicPortfolioRewards = {

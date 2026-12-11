@@ -67,7 +67,7 @@ export function buildPortfolioDisclosureExport(params: {
       co2eEstimateKg: params.data.cumulative.co2eEstimateKg ?? estimatePlasticCo2eKg(weightKg),
       co2eMethodology: `Plastic weight x IPCC AR6 displacement factor (${PLASTIC_CO2E_FACTOR_KG} kg CO2e per kg diverted from open burning or landfill)`,
       events: params.data.enriched
-        .filter((e) => e.details.verified && !e.details.rejected)
+        .filter((e) => e.details.verified && !e.details.rejected && !e.voided)
         .map((e) => ({
           submissionId: e.submissionId,
           weightKg: e.weightKg,
