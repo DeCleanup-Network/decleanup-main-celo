@@ -244,9 +244,11 @@ GET https://dapp.decleanup.net/api/impact/cleanups?limit=20&offset=0
 
 ### Void cleanups
 
-A verifier can void a cleanup that should not have been approved. The contract cannot reverse an approval, so the cleanup stays approved onchain and the void is a record in the app. A void cleanup leaves the totals of `/api/impact/global`, and stays in the feed and readable by id with `voidedAt` and `voidReason`. Skip items where `voidedAt` is not `null` when you show verified work.
+A verifier can void a cleanup that should not have been approved. The contract cannot reverse an approval, so the cleanup stays approved onchain and the void is a record in the app. A void cleanup leaves the totals of `/api/impact/global` and of the person's own impact page, and stays in the feed, on that page and readable by id with `voidedAt` and `voidReason`. Skip items where `voidedAt` is not `null` when you show verified work.
 
-**Void marks:** Run migration `20261207_create_cleanup_voids.sql` **before** the deploy. The public endpoints read this table and fail without it.
+**Void window.** A cleanup can be voided only within 7 days of its approval (`processedTimestamp` on the Submission contract). Within the same 7 days a verifier can reinstate it on appeal, once; it then counts again and `voidedAt` is back to `null`. After the 7 days neither is possible, so from then on a cleanup's status is final. A reinstated cleanup cannot be voided again.
+
+**Void marks:** Run migrations `20261207_create_cleanup_voids.sql` and `20261210_cleanup_voids_reinstate.sql` **before** the deploy. The public endpoints read this table and fail without it.
 
 ### One cleanup by id
 
@@ -331,6 +333,7 @@ One cleanup enters at most one Hypercert and is offered for sale at most once. T
 | nothing | allowed | allowed |
 | in a Hypercert | refused | allowed |
 | sold | refused | refused, except a repeat with the same `ref` |
+| void | refused | refused |
 
 ### Read (public)
 
@@ -388,18 +391,26 @@ Content-Type: application/json
   "chainId": 42220,
   "contract": "0x2f3654f0ad8117c41185c589dcd0ea22522fe5af",
   "submissionIds": ["7", "10"],
-  "ref": "marketplace-listing-reference"
+  "ref": "marketplace-listing-reference",
+  "lister": "0x…wallet that signed the listing"
 }
 ```
 
-Records a `marketplace` use for 1 to 400 cleanups, all or nothing. The route does not check that a cleanup exists or is approved; the caller does.
+Records a `marketplace` use for 1 to 400 cleanups, all or nothing, when the cleanup is listed. Taking a listing down does not release it. Each cleanup must be, read from the chain at that moment:
+
+- an approved cleanup of the current Submission contract on Celo (`chainId` 42220),
+- the lister's: `lister` is the submitter, or an owner of the submitter's Safe,
+- not void,
+- past its 7-day void window, so it can no longer be voided.
 
 | Status | Meaning |
 |--------|---------|
 | `200` | Recorded. `created` is the number of new rows; a repeat with the same `ref` returns `0` |
-| `400` | Invalid body |
+| `400` | Invalid body, or a `chainId` / `contract` other than the current Submission contract |
 | `401` | Missing or wrong secret, or no secret configured on the server. Nothing is written |
-| `409` | At least one cleanup is recorded under another `ref`, listed in `conflicts`. Nothing is written |
+| `409` | Some cleanups cannot be listed (`refused`), or are recorded under another `ref` (`conflicts`). Nothing is written |
+
+Each `refused` item has a `submissionId` and a `reason`: `not_approved`, `not_owner`, `voided`, or `void_window_open`. For `void_window_open`, `listableFrom` (ISO 8601) says when the cleanup can be listed, if its approval time is known.
 | `429` | More than 60 requests a minute from one address |
 
 ---

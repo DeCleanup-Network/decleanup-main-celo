@@ -2,11 +2,15 @@
  * Register of used cleanups.
  *
  * GET  /api/impact/uses?chainId=&contract=&submissionId=1,2&use=&limit=&offset=   public
- * POST /api/impact/uses   Regen Bazaar only: records that cleanups are offered for sale
+ * POST /api/impact/uses   Regen Bazaar only: records that cleanups are listed for sale.
+ *   Each cleanup must be an approved, non-voided cleanup of the current Submission contract,
+ *   belong to the lister, and be past its 7-day void window. Otherwise nothing is written.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { isAddress } from 'viem'
+import { type Address, isAddress } from 'viem'
 import { z } from 'zod'
+import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
+import { checkCleanups, currentCleanupSource } from '@/lib/blockchain/hypercerts/cleanup-claims'
 import {
   isSubmissionId,
   MAX_CLEANUPS_PER_CLAIM,
@@ -52,6 +56,8 @@ const bodySchema = z.strictObject({
   contract: contractSchema,
   submissionIds: z.array(submissionIdSchema).min(1).max(MAX_CLEANUPS_PER_CLAIM),
   ref: z.string().regex(/^[\x21-\x7e]{1,200}$/, 'ref must be 1 to 200 visible ASCII characters'),
+  /** Wallet that signed the listing on Regen Bazaar: the cleaner, or an owner of their Safe. */
+  lister: contractSchema,
 })
 
 export async function OPTIONS() {
@@ -97,9 +103,30 @@ export async function POST(request: NextRequest) {
 
   const parsed = await parseJsonBody(request, bodySchema)
   if (!parsed.ok) return parsed.response
-  const { chainId, contract, submissionIds, ref } = parsed.data
+  const { chainId, contract, submissionIds, ref, lister } = parsed.data
 
   try {
+    const current = currentCleanupSource()
+    if (chainId !== REQUIRED_CHAIN_ID || contract.toLowerCase() !== current.contract.toLowerCase()) {
+      return NextResponse.json(
+        { error: 'Only cleanups of the current DeCleanup Submission contract can be recorded here.' },
+        { status: 400 }
+      )
+    }
+    const ids = [...new Set(submissionIds)]
+    const refused = await checkCleanups({ ids, owner: lister as Address, settled: true })
+    if (refused.length > 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Some cleanups cannot be listed: not approved, not the lister\'s, voided, or still ' +
+            'inside the 7-day void window. Nothing was written.',
+          refused,
+        },
+        { status: 409 }
+      )
+    }
+
     const result = await claimImpactUses({
       source: { chainId, contract },
       submissionIds,

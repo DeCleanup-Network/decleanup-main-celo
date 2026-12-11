@@ -25,11 +25,16 @@ jest.mock('@/lib/blockchain/active-contracts', () => ({
 
 // Chain: submission id -> submitter. Ids that are not here are not approved.
 const mockSubmitters = new Map<string, string>()
+// Approved less than 7 days ago; every other approved cleanup was approved 30 days ago.
+const mockRecent = new Set<string>()
 jest.mock('@/lib/blockchain/contracts', () => ({
   getCleanupDetailsFresh: jest.fn(async (id: bigint) => ({
     user: mockSubmitters.get(id.toString()) ?? '0x0000000000000000000000000000000000000000',
     verified: mockSubmitters.has(id.toString()),
     rejected: false,
+    processedTimestamp: BigInt(
+      Math.floor(Date.now() / 1000) - (mockRecent.has(id.toString()) ? 1 : 30) * 86_400
+    ),
   })),
 }))
 const mockSafeOwners = new Map<string, string[]>()
@@ -140,8 +145,22 @@ async function postUses(body: unknown, authorization?: string) {
     }) as never
   )
 }
-const sale = (submissionIds: string[], ref: string) =>
-  postUses({ chainId: CHAIN_ID, contract: CONTRACT, submissionIds, ref }, `Bearer ${SECRET}`)
+const sale = (submissionIds: string[], ref: string, lister: string = alice.address) =>
+  postUses({ chainId: CHAIN_ID, contract: CONTRACT, submissionIds, ref, lister }, `Bearer ${SECRET}`)
+
+function voidCleanup(submissionId: string, reinstated = false) {
+  mockDb.rows('cleanup_voids').push({
+    chain_id: CHAIN_ID,
+    contract: CONTRACT,
+    submission_id: submissionId,
+    voided_at: '2026-12-01T00:00:00Z',
+    void_reason: 'Photos of another cleanup',
+    voided_by: bob.address.toLowerCase(),
+    reinstated_at: reinstated ? '2026-12-02T00:00:00Z' : null,
+    reinstate_reason: reinstated ? 'Appeal accepted' : null,
+    reinstated_by: reinstated ? bob.address.toLowerCase() : null,
+  })
+}
 
 async function getUses(query = '') {
   const { GET } = await import('@/app/api/impact/uses/route')
@@ -165,6 +184,7 @@ beforeEach(() => {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'test'
   process.env.REGEN_BAZAAR_USES_SECRET = SECRET
   mockSubmitters.clear()
+  mockRecent.clear()
   mockSafeOwners.clear()
   mockSafeOwners.set(aliceSafe, [alice.address])
   ids(0, 30).forEach((id) => mockSubmitters.set(id, aliceSafe))
@@ -236,6 +256,16 @@ describe('Hypercert request', () => {
     expect(uses()).toHaveLength(0)
   })
 
+  it('refuses a voided cleanup, but not one reinstated on appeal', async () => {
+    voidCleanup('3')
+    const res = await requestHypercert(alice, metadataFor(ids(0)))
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toContain('#3')
+    mockDb.rows('cleanup_voids').splice(0)
+    voidCleanup('3', true)
+    expect((await requestHypercert(alice, metadataFor(ids(0)))).status).toBe(200)
+  })
+
   it('refuses cleanups of another network', async () => {
     expect((await requestHypercert(alice, metadataFor(ids(0)), 46630)).status).toBe(400)
   })
@@ -303,6 +333,15 @@ describe('Hypercert publication', () => {
     expect(mockPublishActivity).not.toHaveBeenCalled()
   })
 
+  it('checks again: a cleanup voided after the request is not published', async () => {
+    const { request } = await (await requestHypercert(alice, metadataFor(ids(0)))).json()
+    voidCleanup('5')
+    const result = await approveAndPublish(request.id)
+    expect(result).toMatchObject({ success: false, conflict: true })
+    expect(result.error).toContain('#5')
+    expect(mockPublishActivity).not.toHaveBeenCalled()
+  })
+
   it('holds the cleanups of a request made before the register existed', async () => {
     const { request } = await (await requestHypercert(alice, metadataFor(ids(0)))).json()
     uses().splice(0)
@@ -322,7 +361,13 @@ describe('Hypercert publication', () => {
 })
 
 describe('POST /api/impact/uses', () => {
-  const body = { chainId: CHAIN_ID, contract: CONTRACT, submissionIds: ['1'], ref: 'listing-1' }
+  const body = {
+    chainId: CHAIN_ID,
+    contract: CONTRACT,
+    submissionIds: ['1'],
+    ref: 'listing-1',
+    lister: alice.address,
+  }
 
   it.each([
     ['no secret', undefined],
@@ -373,14 +418,41 @@ describe('POST /api/impact/uses', () => {
     expect(uses().every((row) => row.ref === winner)).toBe(true)
   })
 
-  it('treats the same id on another contract as another cleanup', async () => {
-    await sale(['1'], 'listing-1')
-    const res = await postUses(
-      { ...body, contract: `0x${'AB'.repeat(20)}`, ref: 'listing-2' },
-      `Bearer ${SECRET}`
-    )
-    expect(res.status).toBe(200)
-    expect(uses()).toHaveLength(2)
+  it('refuses cleanups of another contract or network', async () => {
+    const other = { ...body, contract: `0x${'AB'.repeat(20)}` }
+    expect((await postUses(other, `Bearer ${SECRET}`)).status).toBe(400)
+    expect((await postUses({ ...body, chainId: 8453 }, `Bearer ${SECRET}`)).status).toBe(400)
+    expect(uses()).toHaveLength(0)
+  })
+
+  it('accepts the cleaner through their Safe, and a cleaner who lists from their own wallet', async () => {
+    expect((await sale(['1'], 'listing-1', alice.address)).status).toBe(200)
+    expect((await sale(['100'], 'listing-2', bob.address)).status).toBe(200)
+  })
+
+  it('refuses unapproved, foreign, voided and too recent cleanups, and writes nothing', async () => {
+    voidCleanup('2')
+    voidCleanup('5', true)
+    mockRecent.add('3')
+    const res = await sale(['1', '2', '3', '5', '100', '999'], 'listing-1')
+    expect(res.status).toBe(409)
+    const { refused } = await res.json()
+    expect(refused).toEqual([
+      { submissionId: '2', reason: 'voided' },
+      { submissionId: '3', reason: 'void_window_open', listableFrom: expect.any(String) },
+      { submissionId: '100', reason: 'not_owner' },
+      { submissionId: '999', reason: 'not_approved' },
+    ])
+    const listableFrom = Date.parse(refused[1].listableFrom)
+    expect(listableFrom - Date.now()).toBeGreaterThan(5 * 86_400_000)
+    expect(listableFrom - Date.now()).toBeLessThan(7 * 86_400_000)
+    expect(uses()).toHaveLength(0)
+  })
+
+  it('refuses when the void register cannot be read', async () => {
+    mockDb.fail('cleanup_voids:select')
+    expect((await sale(['1'], 'listing-1')).status).toBe(500)
+    expect(uses()).toHaveLength(0)
   })
 
   it.each([
@@ -389,6 +461,8 @@ describe('POST /api/impact/uses', () => {
     { ...body, contract: '0x1' },
     { ...body, ref: '' },
     { ...body, use: 'hypercert' },
+    { ...body, lister: undefined },
+    { ...body, lister: '0x1' },
   ])('refuses an invalid body %#', async (invalid) => {
     expect((await postUses(invalid, `Bearer ${SECRET}`)).status).toBe(400)
     expect(uses()).toHaveLength(0)
