@@ -18,6 +18,8 @@ import { aggregateUserCleanups } from '@/lib/blockchain/hypercerts/aggregation'
 import { getContributorMentionStats } from '@/lib/impact/contributor-stats'
 import { fetchIpfsByCid, fetchViaIpfsGatewayProxy, proxyIpfsHttpUrl } from '@/lib/utils/ipfs-gateway-proxy'
 import { estimatePlasticCo2eKg } from '@/lib/impact/portfolio-display'
+import { getActiveAppChainId, getSubmissionAddress } from '@/lib/blockchain/active-contracts'
+import type { CleanupVoid, CleanupVoidList } from '@/lib/impact/void-mark'
 import {
   hashToGatewayUrl,
   type ImpactReportJson,
@@ -239,6 +241,24 @@ async function resolveImpactProductPreview(level: number, tokenId: bigint | null
 }
 
 /**
+ * Void marks of the active network's Submission contract, by submission id. On any error the
+ * page still loads, without marks; the public feed and totals API are not affected.
+ */
+async function loadVoidMarks(): Promise<Map<string, CleanupVoid>> {
+  try {
+    const res = await fetch(`${portfolioApiOrigin()}/api/verifier/void`, { cache: 'no-store' })
+    if (!res.ok) return new Map()
+    const list = (await res.json()) as CleanupVoidList
+    const sameSource =
+      list.chainId === getActiveAppChainId() &&
+      list.contract === getSubmissionAddress()?.toLowerCase()
+    return sameSource ? new Map(list.items.map((v) => [v.submissionId, v])) : new Map()
+  } catch {
+    return new Map()
+  }
+}
+
+/**
  * @param rewardOwner - address used for Reward Manager / DCU (usually EOA or same as path)
  * @param opts.submissionOwner - optional: smart account that holds submissions when path is EOA
  */
@@ -254,7 +274,10 @@ export async function fetchPublicPortfolioData(
 
   const submissionIds = await mergeSubmissionIds(submissionPrimary, submissionMerged)
 
-  const details = await Promise.all(submissionIds.map((id) => getCleanupDetails(id).catch(() => null)))
+  const [details, voidMarks] = await Promise.all([
+    Promise.all(submissionIds.map((id) => getCleanupDetails(id).catch(() => null))),
+    loadVoidMarks(),
+  ])
 
   const enriched: EnrichedCleanup[] = []
   for (let i = 0; i < submissionIds.length; i++) {
@@ -272,10 +295,12 @@ export async function fetchPublicPortfolioData(
       weightKg: eventMetrics.weightKg,
       areaSqm: eventMetrics.areaSqm,
       co2eEstimateKg: estimatePlasticCo2eKg(eventMetrics.weightKg),
+      voided: voidMarks.get(submissionIds[i].toString()) ?? null,
     })
   }
 
-  const verified = enriched.filter((e) => e.details.verified && !e.details.rejected)
+  // A voided cleanup stays listed with its reason, but counts in no total.
+  const verified = enriched.filter((e) => e.details.verified && !e.details.rejected && !e.voided)
   const verifiedCleanups = verified.length
   const verifiedWithReport = verified.filter((e) => e.details.hasImpactForm).length
 

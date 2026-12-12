@@ -11,6 +11,12 @@ import { useHypercertWallet } from '@/hooks/useHypercertWallet'
 import { useExperienceChain } from '@/hooks/useExperienceChain'
 import { getUserSubmissions, getCleanupDetails } from '@/lib/blockchain/contracts'
 import { checkHypercertEligibility } from '@/lib/blockchain/hypercerts/eligibility'
+import { getSubmissionAddress } from '@/lib/blockchain/active-contracts'
+import {
+  selectCleanupsForHypercert,
+  type VerifiedCleanup,
+} from '@/lib/blockchain/hypercerts/cleanup-selection'
+import { fetchImpactUses, type PublicImpactUse } from '@/lib/impact/uses'
 import { aggregateUserCleanups } from '@/lib/blockchain/hypercerts/aggregation'
 import { buildHypercertMetadata } from '@/lib/blockchain/hypercerts/metadata'
 import { uploadToIPFS } from '@/lib/blockchain/ipfs'
@@ -97,8 +103,7 @@ export default function HypercertsCertificationPage() {
           return
         }
         const submissions = await getUserSubmissions(owner)
-        const verifiedCleanups: { cleanupId: string; verifiedAt: number }[] = []
-        let impactReportsCount = 0
+        const verifiedCleanups: VerifiedCleanup[] = []
 
         for (const id of submissions) {
           try {
@@ -107,8 +112,8 @@ export default function HypercertsCertificationPage() {
               verifiedCleanups.push({
                 cleanupId: id.toString(),
                 verifiedAt: Number(details.timestamp),
+                hasReport: Boolean(details.hasImpactForm),
               })
-              if (details.hasImpactForm) impactReportsCount++
             }
           } catch (error) {
             console.warn('Error fetching cleanup details:', error)
@@ -130,16 +135,43 @@ export default function HypercertsCertificationPage() {
 
         const publishedCount = countPublishedHypercerts(requests)
 
+        // The server refuses used cleanups in any case; this keeps them out of the request.
+        const contract = getSubmissionAddress()
+        let uses: PublicImpactUse[] = []
+        if (contract && verifiedCleanups.length > 0) {
+          try {
+            uses = await fetchImpactUses({
+              chainId: validChainId,
+              contract,
+              submissionIds: verifiedCleanups.map((c) => c.cleanupId),
+            })
+          } catch (error) {
+            console.warn('Error reading used cleanups:', error)
+          }
+        }
+        const { available, milestoneCount } = selectCleanupsForHypercert(verifiedCleanups, uses)
+        const shownCleanups = available.length > 0 ? available : verifiedCleanups
+        const impactReportsCount = shownCleanups.filter((c) => c.hasReport).length
+
         const eligibilityResult = checkHypercertEligibility({
-          cleanupsCount: verifiedCleanups.length,
+          cleanupsCount: milestoneCount,
           reportsCount: impactReportsCount,
           publishedCount,
           chainId: validChainId,
         })
-        setEligibility(eligibilityResult)
+        setEligibility(
+          eligibilityResult.eligible && available.length === 0
+            ? {
+                ...eligibilityResult,
+                eligible: false,
+                reason: 'All your verified cleanups are already in a certificate or sold.',
+              }
+            : eligibilityResult
+        )
 
+        if (available.length === 0) setMetadata(null)
         if (verifiedCleanups.length > 0) {
-          const aggregated = aggregateUserCleanups(verifiedCleanups)
+          const aggregated = aggregateUserCleanups(shownCleanups)
           setAggregatedData({
             timeframeStart: aggregated.timeframeStart,
             timeframeEnd: aggregated.timeframeEnd,
@@ -148,7 +180,7 @@ export default function HypercertsCertificationPage() {
 
           const metadataInput = {
             userAddress: (eoaAddress ?? owner) as string,
-            cleanups: verifiedCleanups,
+            cleanups: available,
             summary: {
               totalCleanups: aggregated.totalCleanups,
               totalReports: impactReportsCount,
@@ -172,7 +204,7 @@ export default function HypercertsCertificationPage() {
               preventionIdeas: 'Continued environmental education and cleanup initiatives',
             },
           }
-          setMetadata(buildHypercertMetadata(metadataInput))
+          if (available.length > 0) setMetadata(buildHypercertMetadata(metadataInput))
         }
       } catch (error) {
         console.error('Error loading Hypercerts data:', error)

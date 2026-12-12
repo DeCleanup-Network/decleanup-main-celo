@@ -8,6 +8,8 @@ import {
   deleteUnpublishedHypercertRequest,
   getHypercertRequestById,
 } from '@/lib/supabase/hypercert-requests-db'
+import { releaseHypercertUses } from '@/lib/supabase/impact-uses'
+import { logApiError } from '@/lib/server/api-error'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -65,6 +67,8 @@ export async function POST(request: NextRequest) {
     }
 
     await deleteUnpublishedHypercertRequest({ id: requestId, requester })
+    // If this fails, the next claim on these cleanups finds no request behind the hold and frees it.
+    await releaseHypercertUses(requestId).catch((e) => logApiError('hypercerts/cancel release', e))
 
     return NextResponse.json({ success: true, requestId })
   } catch (e) {

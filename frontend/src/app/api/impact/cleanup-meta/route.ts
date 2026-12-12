@@ -18,13 +18,14 @@ import { buildCleanupSummary } from '@/lib/impact/cleanup-feed-format'
 import {
   getCleanupFeedRow,
   isCleanupFeedConfigured,
-  upsertCleanupFeedRows,
+  NEVER_CHAIN_SYNCED_AT,
+  patchCleanupFeedColumns,
+  patchOrInsertCleanupFeedRow,
 } from '@/lib/supabase/cleanup-feed'
-import { isAddress, verifyMessage, type Hex } from 'viem'
 import { parseJsonBody } from '@/lib/server/api-request-guards'
 import { checkInMemoryRateLimit } from '@/lib/server/rate-limit'
 import { buildCleanupMetaSignMessage } from '@/lib/impact/cleanup-meta-sign'
-import { resolveWalletIdentity } from '@/lib/wallet/resolve-identity'
+import { verifyCleanupOwnerSignature } from '@/lib/impact/cleanup-owner-auth'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -63,10 +64,6 @@ export async function POST(request: NextRequest) {
   const { submissionId, amount, unit, address, timestamp, signature } = parsed.data
 
   try {
-    if (!isAddress(address) || Math.abs(Date.now() - timestamp) > 15 * 60 * 1000) {
-      return NextResponse.json({ error: 'Invalid or expired signature' }, { status: 400 })
-    }
-
     const details = await getCleanupDetailsFresh(BigInt(submissionId))
     if (details.user === '0x0000000000000000000000000000000000000000') {
       return NextResponse.json({ error: 'Submission not found' }, { status: 404 })
@@ -78,46 +75,26 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const message = buildCleanupMetaSignMessage({ submissionId, amount, unit, timestamp })
-    const valid = await verifyMessage({
+    const auth = await verifyCleanupOwnerSignature({
       address,
-      message,
-      signature: signature as Hex,
+      signature,
+      timestamp,
+      message: buildCleanupMetaSignMessage({ submissionId, amount, unit, timestamp }),
+      ownerAddress: details.user,
+      ownerErrorMessage: 'Only the submission owner can update cleanup meta',
     })
-    if (!valid) {
-      return NextResponse.json({ error: 'Signature verification failed' }, { status: 403 })
-    }
-
-    const signerIdentity = await resolveWalletIdentity(address)
-    const ownerIdentity = await resolveWalletIdentity(details.user)
-    const asSet = (...values: Array<string | null | undefined>) =>
-      new Set(values.filter(Boolean).map((value) => String(value).toLowerCase()))
-    const signerSet = asSet(
-      address,
-      signerIdentity?.publicAddress,
-      signerIdentity?.eoaAddress,
-      signerIdentity?.smartAccountAddress
-    )
-    const ownerSet = asSet(
-      details.user,
-      ownerIdentity?.publicAddress,
-      ownerIdentity?.eoaAddress,
-      ownerIdentity?.smartAccountAddress
-    )
-    if (![...signerSet].some((value) => ownerSet.has(value))) {
-      return NextResponse.json({ error: 'Only the submission owner can update cleanup meta' }, { status: 403 })
-    }
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status })
 
     const amountKg = recyclablesUnitToKg(amount, unit)
     const amountDisplay = formatRecyclablesDisplay(amount, unit)
-    const existing = await getCleanupFeedRow(REQUIRED_CHAIN_ID, submissionId)
-    const nowIso = new Date().toISOString()
-
-    const base = existing ?? {
+    const fallback = {
       submission_id: submissionId,
       chain_id: REQUIRED_CHAIN_ID,
       submitter: details.user.toLowerCase(),
       eoa_address: null,
+      submitter_kind: null,
+      owner_wallet: null,
+      approval_tx_hash: null,
       submitted_at: null,
       verified_at: null,
       latitude: null,
@@ -133,8 +110,8 @@ export async function POST(request: NextRequest) {
       contributors_count: 0,
       has_impact_report: Boolean(details.hasImpactForm),
       has_recyclables: true,
-      recyclables_amount_kg: null,
-      recyclables_amount_display: null,
+      recyclables_amount_kg: amountKg,
+      recyclables_amount_display: amountDisplay,
       recyclables_photo_cid: (details.recyclablesPhotoHash || '').replace(/^ipfs:\/\//, ''),
       recyclables_receipt_cid: (details.recyclablesReceiptHash || '').replace(/^ipfs:\/\//, ''),
       before_photo_cid: (details.beforePhotoHash || '').replace(/^ipfs:\/\//, ''),
@@ -142,20 +119,28 @@ export async function POST(request: NextRequest) {
       impact_ipfs_cid: (details.impactFormDataHash || '').replace(/^ipfs:\/\//, ''),
       optional_video_cid: '',
       summary: '',
-      synced_at: nowIso,
+      synced_at: NEVER_CHAIN_SYNCED_AT,
     }
 
-    const updated = {
-      ...base,
-      has_recyclables: true,
-      recyclables_amount_kg: amountKg,
-      recyclables_amount_display: amountDisplay,
-      synced_at: nowIso,
-      summary: '',
-    }
-    updated.summary = buildCleanupSummary(updated)
+    // Only the recyclables columns are written; a chain sync that landed meanwhile keeps its values.
+    await patchOrInsertCleanupFeedRow(
+      REQUIRED_CHAIN_ID,
+      submissionId,
+      {
+        has_recyclables: true,
+        recyclables_amount_kg: amountKg,
+        recyclables_amount_display: amountDisplay,
+      },
+      { ...fallback, summary: buildCleanupSummary(fallback) }
+    )
 
-    await upsertCleanupFeedRows([updated])
+    // The summary mentions recyclables, so rebuild it from the row as it is now.
+    const current = await getCleanupFeedRow(REQUIRED_CHAIN_ID, submissionId)
+    if (current) {
+      await patchCleanupFeedColumns(REQUIRED_CHAIN_ID, submissionId, {
+        summary: buildCleanupSummary(current),
+      })
+    }
 
     return NextResponse.json({ ok: true, submissionId, amountKg, amountDisplay })
   } catch (e) {

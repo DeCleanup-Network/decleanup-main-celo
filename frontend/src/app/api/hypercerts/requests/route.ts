@@ -6,16 +6,25 @@ import {
   buildCreateRequestMessageCompact,
 } from '@/lib/blockchain/hypercerts/request-signing'
 import {
+  deleteUnpublishedHypercertRequest,
   hasOpenHypercertWorkflowForUser,
-  countPublishedHypercertsForUser,
   insertHypercertRequest,
   listHypercertRequests,
   listHypercertRequestsForPortfolio,
 } from '@/lib/supabase/hypercert-requests-db'
+import {
+  claimCleanupsForRequest,
+  findForeignCleanups,
+  foreignCleanupsMessage,
+} from '@/lib/blockchain/hypercerts/cleanup-claims'
+import {
+  cleanupIdsFromMetadata,
+  countCleanupsInPublished,
+} from '@/lib/blockchain/hypercerts/cleanup-selection'
 import { checkHypercertEligibility } from '@/lib/blockchain/hypercerts/eligibility'
 import { getBrandingLengthError } from '@/lib/blockchain/hypercerts/branding-readiness'
 import { extractImpactSummaryFromMetadata } from '@/lib/blockchain/hypercerts/metadata'
-import { ROBINHOOD_TESTNET_CHAIN_ID } from '@/lib/blockchain/chain-constants'
+import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
 import { enforceApiRateLimit } from '@/lib/server/rate-limit'
 import { apiErrorMessage, isProduction, logApiError } from '@/lib/server/api-error'
 
@@ -183,19 +192,39 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const publishedCount = await countPublishedHypercertsForUser(requester)
+    // Cleanups are keyed by chain and contract; this server issues certificates for one chain.
+    if (body.chainId != null && Number(body.chainId) !== REQUIRED_CHAIN_ID) {
+      return NextResponse.json(
+        { error: 'Hypercerts are not available for cleanups on this network.' },
+        { status: 400 }
+      )
+    }
+    const cleanupIds = cleanupIdsFromMetadata(metadata)
+    if (!cleanupIds) {
+      return NextResponse.json(
+        { error: 'The request must list each cleanup it covers once.' },
+        { status: 400 }
+      )
+    }
+
+    const published = (await listHypercertRequests({ requester })).filter((r) => r.atUri)
     const summary = extractImpactSummaryFromMetadata(metadata)
     const eligibility = checkHypercertEligibility({
-      cleanupsCount: Number(summary.totalCleanups) || 0,
+      cleanupsCount: cleanupIds.length + countCleanupsInPublished(published),
       reportsCount: Number(summary.totalReports) || 0,
-      publishedCount,
-      chainId: Number(body.chainId) === ROBINHOOD_TESTNET_CHAIN_ID ? ROBINHOOD_TESTNET_CHAIN_ID : undefined,
+      publishedCount: published.length,
+      chainId: REQUIRED_CHAIN_ID,
     })
     if (!eligibility.eligible) {
       return NextResponse.json(
         { error: eligibility.reason ?? 'Not eligible for another Hypercert yet.' },
         { status: 409 }
       )
+    }
+
+    const foreign = await findForeignCleanups(requester as Address, cleanupIds)
+    if (foreign.length > 0) {
+      return NextResponse.json({ error: foreignCleanupsMessage(foreign) }, { status: 403 })
     }
 
     const id = crypto.randomUUID()
@@ -207,6 +236,19 @@ export async function POST(request: NextRequest) {
       metadata,
       submittedAt,
     })
+
+    // The request exists before it holds cleanups, so a hold without a request is always stale.
+    let refusal: string | null
+    try {
+      refusal = await claimCleanupsForRequest(created)
+    } catch (e) {
+      await deleteUnpublishedHypercertRequest({ id, requester })
+      throw e
+    }
+    if (refusal) {
+      await deleteUnpublishedHypercertRequest({ id, requester })
+      return NextResponse.json({ error: refusal }, { status: 409 })
+    }
 
     return NextResponse.json({ success: true, request: created })
   } catch (e) {

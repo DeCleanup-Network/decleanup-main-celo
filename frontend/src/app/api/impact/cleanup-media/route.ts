@@ -9,10 +9,13 @@ import { REQUIRED_CHAIN_ID } from '@/lib/blockchain/chain-constants'
 import {
   getCleanupFeedRow,
   isCleanupFeedConfigured,
-  upsertCleanupFeedRows,
+  NEVER_CHAIN_SYNCED_AT,
+  patchOrInsertCleanupFeedRow,
 } from '@/lib/supabase/cleanup-feed'
 import { parseJsonBody } from '@/lib/server/api-request-guards'
 import { checkInMemoryRateLimit } from '@/lib/server/rate-limit'
+import { buildCleanupMediaSignMessage } from '@/lib/impact/cleanup-media-sign'
+import { verifyCleanupOwnerSignature } from '@/lib/impact/cleanup-owner-auth'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -20,6 +23,9 @@ export const dynamic = 'force-dynamic'
 const BodySchema = z.object({
   submissionId: z.string().regex(/^\d+$/),
   optionalVideoCid: z.string().min(1).max(256),
+  address: z.string(),
+  timestamp: z.number().int(),
+  signature: z.string(),
 })
 
 function clientIp(request: NextRequest): string {
@@ -71,7 +77,7 @@ export async function POST(request: NextRequest) {
   const parsed = await parseJsonBody(request, BodySchema)
   if (!parsed.ok) return parsed.response
 
-  const { submissionId, optionalVideoCid } = parsed.data
+  const { submissionId, optionalVideoCid, address, timestamp, signature } = parsed.data
   const cleanCid = optionalVideoCid.replace(/^ipfs:\/\//, '').trim()
 
   try {
@@ -80,14 +86,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Submission not found' }, { status: 404 })
     }
 
-    const existing = await getCleanupFeedRow(REQUIRED_CHAIN_ID, submissionId)
-    const nowIso = new Date().toISOString()
+    const auth = await verifyCleanupOwnerSignature({
+      address,
+      signature,
+      timestamp,
+      // Signed over the CID exactly as sent, so the client and server build the same text.
+      message: buildCleanupMediaSignMessage({ submissionId, optionalVideoCid, timestamp }),
+      ownerAddress: details.user,
+      ownerErrorMessage: 'Only the submission owner can attach a video',
+    })
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status })
 
-    const base = existing ?? {
+    const fallback = {
       submission_id: submissionId,
       chain_id: REQUIRED_CHAIN_ID,
       submitter: details.user.toLowerCase(),
       eoa_address: null,
+      submitter_kind: null,
+      owner_wallet: null,
+      approval_tx_hash: null,
       submitted_at: null,
       verified_at: null,
       latitude: null,
@@ -110,18 +127,18 @@ export async function POST(request: NextRequest) {
       before_photo_cid: (details.beforePhotoHash || '').replace(/^ipfs:\/\//, ''),
       after_photo_cid: (details.afterPhotoHash || '').replace(/^ipfs:\/\//, ''),
       impact_ipfs_cid: (details.impactFormDataHash || '').replace(/^ipfs:\/\//, ''),
-      optional_video_cid: '',
+      optional_video_cid: cleanCid,
       summary: '',
-      synced_at: nowIso,
+      synced_at: NEVER_CHAIN_SYNCED_AT,
     }
 
-    await upsertCleanupFeedRows([
-      {
-        ...base,
-        optional_video_cid: cleanCid,
-        synced_at: nowIso,
-      },
-    ])
+    // Only this column is written; synced_at and everything a chain sync wrote stay as they are.
+    await patchOrInsertCleanupFeedRow(
+      REQUIRED_CHAIN_ID,
+      submissionId,
+      { optional_video_cid: cleanCid },
+      fallback
+    )
 
     return NextResponse.json({ ok: true, submissionId, optionalVideoCid: cleanCid })
   } catch (e) {

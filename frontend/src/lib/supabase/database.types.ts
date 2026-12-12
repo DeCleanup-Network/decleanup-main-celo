@@ -127,6 +127,9 @@ export interface Database {
           chain_id: number
           submitter: string
           eoa_address: string | null
+          submitter_kind: 'eoa' | 'safe' | null
+          owner_wallet: string | null
+          approval_tx_hash: string | null
           submitted_at: string | null
           verified_at: string | null
           latitude: number | null
@@ -159,6 +162,9 @@ export interface Database {
           chain_id: number
           submitter: string
           eoa_address?: string | null
+          submitter_kind?: 'eoa' | 'safe' | null
+          owner_wallet?: string | null
+          approval_tx_hash?: string | null
           submitted_at?: string | null
           verified_at?: string | null
           latitude?: number | null
@@ -188,6 +194,9 @@ export interface Database {
         Update: {
           submitter?: string
           eoa_address?: string | null
+          submitter_kind?: 'eoa' | 'safe' | null
+          owner_wallet?: string | null
+          approval_tx_hash?: string | null
           submitted_at?: string | null
           verified_at?: string | null
           latitude?: number | null
@@ -213,6 +222,37 @@ export interface Database {
           optional_video_cid?: string
           summary?: string
           synced_at?: string
+        }
+        Relationships: []
+      }
+      cleanup_voids: {
+        Row: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          voided_at: string
+          void_reason: string
+          voided_by: string
+          reinstated_at: string | null
+          reinstate_reason: string | null
+          reinstated_by: string | null
+        }
+        Insert: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          voided_at?: string
+          void_reason: string
+          voided_by: string
+          reinstated_at?: string | null
+          reinstate_reason?: string | null
+          reinstated_by?: string | null
+        }
+        Update: {
+          void_reason?: string
+          reinstated_at?: string | null
+          reinstate_reason?: string | null
+          reinstated_by?: string | null
         }
         Relationships: []
       }
@@ -335,6 +375,28 @@ export interface Database {
           dcu_points_amount?: number
           level_grant_status?: string
           updated_at?: string
+        }
+        Relationships: []
+      }
+      impact_uses: {
+        Row: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          use: 'hypercert' | 'marketplace'
+          ref: string
+          created_at: string
+        }
+        Insert: {
+          chain_id: number
+          contract: string
+          submission_id: string
+          use: 'hypercert' | 'marketplace'
+          ref: string
+          created_at?: string
+        }
+        Update: {
+          ref?: string
         }
         Relationships: []
       }

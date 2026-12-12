@@ -138,6 +138,9 @@ CLAIM_VAULT_AUTHORIZED_SIGNER_PRIVATE_KEY=
 # Apply: frontend/supabase/migrations/20260530_create_cleanup_feed.sql
 #         frontend/supabase/migrations/20260603_cleanup_feed_place_name.sql
 IMPACT_SYNC_SECRET=
+# Shared with Regen Bazaar for POST /api/impact/uses (openssl rand -hex 32). Unset = every write is refused.
+# Apply first: frontend/supabase/migrations/20261207_create_impact_uses.sql
+# REGEN_BAZAAR_USES_SECRET=
 # Hide submission IDs from verifier UI + public feed (on-chain unchanged). Default: 1,2,4
 # IMPACT_EXCLUDED_SUBMISSION_IDS=1,2,4 (OpenStreetMap Nominatim, ~1 req/s during sync). Default on.
 # IMPACT_REVERSE_GEOCODING_ENABLED=false

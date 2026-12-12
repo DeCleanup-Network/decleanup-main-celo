@@ -46,6 +46,7 @@ import { getActiveAppChainId, getSubmissionAddress } from '@/lib/blockchain/acti
 import { getConfig } from '@/lib/blockchain/get-wagmi-config'
 import { lockedSignMessage } from '@/lib/blockchain/wallet-write-mutex'
 import { buildCleanupMetaSignMessage } from '@/lib/impact/cleanup-meta-sign'
+import { buildCleanupMediaSignMessage } from '@/lib/impact/cleanup-media-sign'
 import { switchToExperienceChain } from '@/lib/blockchain/switch-to-required-chain'
 import { useExperienceChain, useShowImpactPortfolio } from '@/hooks/useExperienceChain'
 import { useResolvedChainId } from '@/hooks/useResolvedChainId'
@@ -262,7 +263,7 @@ function CleanupContent() {
     error: gaslessError,
     expectsSponsoredGas,
   } = useSmartAccountClient()
-  const { getGaslessClient } = useWallet()
+  const { getGaslessClient, signMessageAsEoa } = useWallet()
   const router = useRouter()
   const searchParams = useSearchParams()
   const [mounted, setMounted] = useState(false)
@@ -834,12 +835,29 @@ function CleanupContent() {
     const uploaded = await uploadToIPFS(normalizeCleanupVideoFile(videoFile), {
       pinataKeyvalueType: 'cleanup-video',
     })
+    // Embedded wallets sign with their own EOA key (the server maps it to the Safe owner);
+    // external wallets sign with the connected account, as for cleanup-meta.
+    const embeddedSigner = isEmbeddedAccount ? publicWalletAddress : undefined
+    const signerAddress = embeddedSigner ?? address
+    if (!signerAddress) throw new Error('Connect your wallet to attach a video')
+    const timestamp = Date.now()
+    const message = buildCleanupMediaSignMessage({
+      submissionId,
+      optionalVideoCid: uploaded.hash,
+      timestamp,
+    })
+    const signature = embeddedSigner
+      ? await signMessageAsEoa(message)
+      : await lockedSignMessage(getConfig(), { message, account: signerAddress })
     const res = await fetch('/api/impact/cleanup-media', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         submissionId,
         optionalVideoCid: uploaded.hash,
+        address: signerAddress,
+        timestamp,
+        signature,
       }),
     })
     if (!res.ok) {

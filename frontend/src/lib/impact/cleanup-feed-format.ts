@@ -1,4 +1,5 @@
 import type { CleanupFeedRow } from '@/lib/supabase/cleanup-feed'
+import type { CleanupVoidRow } from '@/lib/supabase/cleanup-voids'
 import { formatApproxCoords } from '@/lib/impact/location-label'
 import { estimatePlasticCo2eKg } from '@/lib/impact/portfolio-display'
 import { hashToProxyDisplayUrl } from '@/lib/impact/public-portfolio-shared'
@@ -60,7 +61,16 @@ export function buildCleanupSummary(
 export type PublicCleanupFeedItem = {
   submissionId: string
   chainId: number
+  /** Display identity: the mapped ordinary wallet when known, else the onchain submitter. */
   submitter: string
+  /** Address that submitted the cleanup onchain. May be a Safe. */
+  onchainSubmitter: string
+  /** What `onchainSubmitter` is, read from the chain. Null when unknown. */
+  submitterKind: 'eoa' | 'safe' | null
+  /** Ordinary wallet behind the cleanup, read from the chain. Null when unknown or shared. */
+  ownerWallet: string | null
+  /** Transaction that approved the cleanup. Null when unknown. */
+  approvalTxHash: string | null
   submittedAt: string | null
   verifiedAt: string | null
   location: {
@@ -99,9 +109,15 @@ export type PublicCleanupFeedItem = {
   }
   summary: string
   syncedAt: string
+  /** Set when a verifier voided the cleanup in the app. The approval stays onchain. */
+  voidedAt: string | null
+  voidReason: string | null
 }
 
-export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem {
+export function rowToPublicFeedItem(
+  row: CleanupFeedRow,
+  voidMark: Pick<CleanupVoidRow, 'voided_at' | 'void_reason'> | null = null
+): PublicCleanupFeedItem {
   const beforePhotoUrl = row.before_photo_cid
     ? hashToProxyDisplayUrl(row.before_photo_cid)
     : null
@@ -117,6 +133,10 @@ export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem 
     submissionId: row.submission_id,
     chainId: row.chain_id,
     submitter: row.eoa_address ?? row.submitter,
+    onchainSubmitter: row.submitter,
+    submitterKind: row.submitter_kind,
+    ownerWallet: row.owner_wallet,
+    approvalTxHash: row.approval_tx_hash,
     submittedAt: row.submitted_at,
     verifiedAt: row.verified_at,
     location: {
@@ -153,5 +173,7 @@ export function rowToPublicFeedItem(row: CleanupFeedRow): PublicCleanupFeedItem 
     },
     summary: row.summary || buildCleanupSummary(row),
     syncedAt: row.synced_at,
+    voidedAt: voidMark?.voided_at ?? null,
+    voidReason: voidMark?.void_reason ?? null,
   }
 }

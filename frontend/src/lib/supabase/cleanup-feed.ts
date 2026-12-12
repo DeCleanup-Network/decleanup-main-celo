@@ -9,6 +9,11 @@ export type CleanupFeedRow = {
   submitter: string
   /** Public identity for portfolio links; null for external wallets without mapping. */
   eoa_address: string | null
+  /** What `submitter` is onchain; null when unknown. */
+  submitter_kind: 'eoa' | 'safe' | null
+  /** Ordinary wallet behind `submitter`, read onchain; null when unknown or shared. */
+  owner_wallet: string | null
+  approval_tx_hash: string | null
   submitted_at: string | null
   verified_at: string | null
   latitude: number | null
@@ -36,6 +41,12 @@ export type CleanupFeedRow = {
   synced_at: string
   created_at: string
 }
+
+/**
+ * `synced_at` of a row that no chain sync has written yet (created by an owner metadata save).
+ * Only `syncCleanupFeedFromChain` sets a real time, so `getLatestFeedSyncAt` measures chain syncs only.
+ */
+export const NEVER_CHAIN_SYNCED_AT = '1970-01-01T00:00:00.000Z'
 
 type DbRow = Database['public']['Tables']['cleanup_feed']['Row']
 type DbInsert = Database['public']['Tables']['cleanup_feed']['Insert']
@@ -81,6 +92,9 @@ function rowFromDb(data: DbRow): CleanupFeedRow {
     chain_id: data.chain_id,
     submitter: data.submitter,
     eoa_address: (data as DbRow & { eoa_address?: string | null }).eoa_address ?? null,
+    submitter_kind: data.submitter_kind ?? null,
+    owner_wallet: data.owner_wallet ?? null,
+    approval_tx_hash: data.approval_tx_hash ?? null,
     submitted_at: data.submitted_at,
     verified_at: data.verified_at,
     latitude: data.latitude,
@@ -117,6 +131,9 @@ function rowToInsert(row: Omit<CleanupFeedRow, 'created_at'>): DbInsert {
     chain_id: row.chain_id,
     submitter: row.submitter.toLowerCase(),
     eoa_address: row.eoa_address?.toLowerCase() ?? null,
+    submitter_kind: row.submitter_kind,
+    owner_wallet: row.owner_wallet?.toLowerCase() ?? null,
+    approval_tx_hash: row.approval_tx_hash,
     submitted_at: row.submitted_at,
     verified_at: row.verified_at,
     latitude: row.latitude,
@@ -160,6 +177,7 @@ export async function getCleanupFeedRow(
   return data ? rowFromDb(data as DbRow) : null
 }
 
+/** Approved cleanups only. Owners' metadata can create a row before approval; it has no `verified_at`. */
 export async function listCleanupFeed(params: {
   chainId: number
   limit: number
@@ -172,6 +190,7 @@ export async function listCleanupFeed(params: {
     .from('cleanup_feed')
     .select('*', { count: 'exact', head: true })
     .eq('chain_id', chainId)
+    .not('verified_at', 'is', null)
   for (const id of excluded) {
     countQuery = countQuery.neq('submission_id', id)
   }
@@ -184,6 +203,7 @@ export async function listCleanupFeed(params: {
     .from('cleanup_feed')
     .select('*')
     .eq('chain_id', chainId)
+    .not('verified_at', 'is', null)
   for (const id of excluded) {
     listQuery = listQuery.neq('submission_id', id)
   }
@@ -215,6 +235,64 @@ export async function upsertCleanupFeedRows(
   return rows.length
 }
 
+export type CleanupFeedColumnPatch = Partial<
+  Pick<
+    CleanupFeedRow,
+    | 'optional_video_cid'
+    | 'recyclables_amount_kg'
+    | 'recyclables_amount_display'
+    | 'has_recyclables'
+    | 'summary'
+  >
+>
+
+/**
+ * Writes only the given columns of an existing row, so a chain sync that landed
+ * after the caller's read is not overwritten. Returns false when there is no row.
+ */
+export async function patchCleanupFeedColumns(
+  chainId: number,
+  submissionId: string,
+  patch: CleanupFeedColumnPatch
+): Promise<boolean> {
+  const { data, error } = await getSupabase()
+    .from('cleanup_feed')
+    .update(patch)
+    .eq('chain_id', chainId)
+    .eq('submission_id', submissionId)
+    .select('submission_id')
+
+  if (error) throw new Error(`Failed to update cleanup feed columns: ${error.message}`)
+  return (data?.length ?? 0) > 0
+}
+
+/** Inserts a row only when none exists; a row created concurrently is left untouched. */
+export async function insertCleanupFeedRowIfMissing(
+  row: Omit<CleanupFeedRow, 'created_at'>
+): Promise<void> {
+  const { error } = await getSupabase()
+    .from('cleanup_feed')
+    .upsert([rowToInsert(row)], { onConflict: 'chain_id,submission_id', ignoreDuplicates: true })
+
+  if (error) throw new Error(`Failed to insert cleanup feed row: ${error.message}`)
+}
+
+/**
+ * Patch the given columns; when the row does not exist yet, insert `fallback` (which already
+ * carries the patch) without overwriting a row created in between, then patch again if it lost.
+ */
+export async function patchOrInsertCleanupFeedRow(
+  chainId: number,
+  submissionId: string,
+  patch: CleanupFeedColumnPatch,
+  fallback: Omit<CleanupFeedRow, 'created_at'>
+): Promise<void> {
+  if (await patchCleanupFeedColumns(chainId, submissionId, patch)) return
+  await insertCleanupFeedRowIfMissing(fallback)
+  // Idempotent: also covers the case where a concurrent insert won the race.
+  await patchCleanupFeedColumns(chainId, submissionId, patch)
+}
+
 export async function deleteCleanupFeedRows(
   chainId: number,
   submissionIds: string[]
@@ -243,7 +321,6 @@ export async function updateRecyclablesMeta(params: {
     .update({
       recyclables_amount_kg: amountKg,
       recyclables_amount_display: amountDisplay,
-      synced_at: new Date().toISOString(),
     })
     .eq('chain_id', chainId)
     .eq('submission_id', submissionId)
@@ -251,7 +328,11 @@ export async function updateRecyclablesMeta(params: {
   if (error) throw new Error(`Failed to update recyclables meta: ${error.message}`)
 }
 
-export async function getCleanupFeedGlobalStats(chainId: number): Promise<{
+/** Totals over verified cleanups. `isVoid` says which ones a verifier voided; they do not count. */
+export async function getCleanupFeedGlobalStats(
+  chainId: number,
+  isVoid: (submissionId: string) => boolean
+): Promise<{
   totalCleanups: number
   totalWeightKg: number
   totalAreaSqm: number
@@ -299,6 +380,7 @@ export async function getCleanupFeedGlobalStats(chainId: number): Promise<{
 
   for (const row of rows) {
     if (isExcludedSubmissionId(row.submission_id ?? '')) continue
+    if (isVoid(row.submission_id)) continue
     totalCleanups += 1
     totalWeightKg += row.weight_kg ?? 0
     totalAreaSqm += row.area_sqm ?? 0

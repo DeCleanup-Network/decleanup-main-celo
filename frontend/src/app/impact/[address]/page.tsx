@@ -566,7 +566,7 @@ function PublicPortfolioContent() {
     const daysMs = trendRange * 24 * 60 * 60 * 1000
     const dayMap = new Map<string, { cleanups: number; weight: number }>()
     for (const item of data.enriched) {
-      if (!item.details.verified || item.details.rejected) continue
+      if (!item.details.verified || item.details.rejected || item.voided) continue
       const ts = Number(item.details.timestamp) * 1000
       if (!Number.isFinite(ts) || now - ts > daysMs) continue
       const day = new Date(ts).toISOString().slice(0, 10)
@@ -1272,7 +1272,7 @@ function PublicPortfolioContent() {
                     const afterU = d.afterPhotoHash ? hashToProxyDisplayUrl(d.afterPhotoHash) : ''
                     const showBefore = beforeU && canShowPhoto(e.impact, 'before')
                     const showAfter = afterU && canShowPhoto(e.impact, 'after')
-                    const badgeLabel = d.hasImpactForm ? 'Verified · Report' : 'Verified'
+                    const badgeLabel = e.voided ? 'Voided' : d.hasImpactForm ? 'Verified · Report' : 'Verified'
                     const cid = d.impactFormDataHash || ''
                     const additionalLinks = extractAdditionalReportLinks(e.impact)
                     const photosExpanded = expandedPhotoIds.has(e.submissionId)
@@ -1290,13 +1290,15 @@ function PublicPortfolioContent() {
                           </p>
                           <span
                             className={
-                              d.hasImpactForm
+                              e.voided
+                                ? 'inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2.5 py-0.5 text-[11px] text-red-400'
+                                : d.hasImpactForm
                                 ? 'inline-flex items-center gap-1.5 rounded-md border-2 border-brand-green/55 bg-brand-green/15 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-green'
                                 : 'inline-flex items-center gap-1 rounded-full border border-brand-green/40 bg-brand-green/10 px-2.5 py-0.5 text-[11px] text-brand-green'
                             }
                             aria-label={badgeLabel}
                           >
-                            {d.hasImpactForm ? (
+                            {e.voided ? null : d.hasImpactForm ? (
                               <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
                             ) : (
                               <BadgeCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -1304,6 +1306,12 @@ function PublicPortfolioContent() {
                             {badgeLabel}
                           </span>
                         </div>
+                        {e.voided ? (
+                          <p className="break-words border-b border-border px-4 py-2.5 text-xs text-muted-foreground">
+                            Voided by a verifier on {e.voided.voidedAt.slice(0, 10)}, so it is not
+                            counted in the totals. Reason: {e.voided.voidReason}
+                          </p>
+                        ) : null}
                         {hasPhotos ? (
                           <>
                             <button
